@@ -1,3 +1,4 @@
+import { SHIPPED_DEFAULT_TAGS } from '@shared/defaultTags'
 import { describe, expect, it } from 'vitest'
 import {
   allowedBeside,
@@ -14,19 +15,17 @@ import {
   withBodyTags,
   type CharacterBody
 } from '../src/shared/characterBody'
-import { cgSetDraft, spriteDraft } from '../src/shared/imagePrompt'
-import { setSharedModRules } from '../src/shared/modRules'
-import { setPhotoSwitches } from '../src/shared/photoSwitches'
+import { cgSetDraft as nativeCgSetDraft, spriteDraft as nativeSpriteDraft } from '../src/shared/imagePrompt'
+import { setRendererPhotoSwitches } from './fixtures/photoSwitchState'
 import { registerImagePromptDraft } from '@vx/modkit/shared'
-import { registerPhotoDraft } from '../src/shared/modEntries/photo-feature'
+import { registerPhotoDraft } from '../src/shared/photoDraft'
 // Register after the shared catalogue has loaded, as each process does at startup.
 import '../src/shared/mods'
 
 registerPhotoDraft(registerImagePromptDraft)
 
 // Photo Feature on, with body details, as the drafts below are read.
-setSharedModRules(() => true)
-setPhotoSwitches({ on: true, body: true })
+setRendererPhotoSwitches({ on: true, body: true })
 import { buildPhotoPrompt, buildDuoPhotoPrompt } from '../src/shared/photoPrompt'
 import type { Character } from '../src/shared/types'
 import { character } from './fixtures'
@@ -46,7 +45,7 @@ const at = (fraction: number) => () => fraction
 
 describe('the pools', () => {
   it('holds one list per field, and nothing past large_breasts', () => {
-    expect(BODY_FIELDS).toEqual(['build', 'breasts', 'hipsThighs', 'buttocks', 'pubicHair'])
+    expect(BODY_FIELDS).toEqual(['build', 'breasts', 'hipsThighs', 'buttocks', 'penis', 'pubicHair'])
     expect(BODY_POOLS.breasts).not.toContain('huge_breasts')
     expect(BODY_POOLS.build).not.toContain('skinny')
   })
@@ -215,18 +214,29 @@ describe('gateBody', () => {
 /** The dev's prompts, untouched while the switch is off. */
 describe('with no body', () => {
   it("writes the dev's sprite and CG prompts exactly as they were", () => {
-    setPhotoSwitches({ body: false })
+    setRendererPhotoSwitches({ body: false })
     const plain = her()
     const sprite = spriteDraft(plain, ['standing'], 'nude')
     expect(sprite.appearance).toEqual(plain.baseAppearance)
     expect(sprite.negative).not.toContain('loli')
     expect(cgSetDraft(plain).appearance).toEqual(plain.baseAppearance)
     expect(bodyAppearance(plain, 'photo')).toEqual(plain.baseAppearance)
-    setPhotoSwitches({ body: true })
+    setRendererPhotoSwitches({ body: true })
   })
 })
 
 describe('bodyAppearance', () => {
+  it('replaces body tags already named by the appearance in every scope', () => {
+    const girl = her({ build: 'curvy' })
+    girl.baseAppearance = ['long_hair', 'curvy', 'wide_hips']
+    for (const scope of ['sprite', 'nude', 'cg', 'photo'] as const) {
+      const tags = bodyAppearance(girl, scope)
+      expect(tags.filter(tag => tag.includes('curvy'))).toEqual(
+        [scope === 'sprite' || scope === 'nude' ? '(curvy:1.1)' : 'curvy'])
+      expect(tags).not.toContain('wide_hips')
+    }
+  })
+
   const body: CharacterBody = {
     build: 'curvy',
     breasts: 'medium_breasts',
@@ -353,7 +363,7 @@ describe('withBodyTags', () => {
 
 describe('body storage', () => {
   const body: CharacterBody = {
-    build: 'petite', breasts: 'large_breasts', hipsThighs: 'wide_hips'
+    build: 'petite', breasts: 'large_breasts', hipsThighs: 'narrow_waist'
   }
 
   it('reads a legacy character file without making body a core field', () => {
@@ -386,7 +396,7 @@ describe('body storage', () => {
     const legacy = her(body)
     const slotted = { ...her(), ex: { 'photo-feature': { v: '1.6.0', data: body } } }
     for (const on of [false, true]) {
-      setPhotoSwitches({ body: on })
+      setRendererPhotoSwitches({ body: on })
       expect(spriteDraft(slotted, ['standing'], 'nude')).toEqual(spriteDraft(legacy, ['standing'], 'nude'))
       expect(cgSetDraft(slotted)).toEqual(cgSetDraft(legacy))
       const old = gateBody(legacy, on)
@@ -398,6 +408,41 @@ describe('body storage', () => {
         buildDuoPhotoPrompt(old, old, 'explicit', 'naked, sitting together on her bed')
       )
     }
-    setPhotoSwitches({ body: true })
+    setRendererPhotoSwitches({ body: true })
+  })
+})
+
+function spriteDraft(c: Parameters<typeof nativeSpriteDraft>[0], poses: Parameters<typeof nativeSpriteDraft>[1], set: Parameters<typeof nativeSpriteDraft>[2]) { return nativeSpriteDraft(c, poses, set, SHIPPED_DEFAULT_TAGS) }
+function cgSetDraft(c: Parameters<typeof nativeCgSetDraft>[0]) { return nativeCgSetDraft(c, SHIPPED_DEFAULT_TAGS) }
+
+describe('a guy’s saved and drawn body details', () => {
+  it.each(['huge_ass', '(huge_ass:0.6)'])('drops obsolete male fields and %s on read', (buttocks) => {
+    const data = { breasts: 'pectorals', hipsThighs: 'long_legs', buttocks }
+    const guy = character({ gender: 'male', ex: { 'photo-feature': { v: '1.9.0', data } } })
+    expect(cleanBody(data, 'male')).toEqual({ breasts: 'pectorals' })
+    expect(bodyOf(guy)).toEqual({ breasts: 'pectorals' })
+    expect(guy.ex?.['photo-feature']?.data).toEqual(data)
+  })
+
+  it('validates the new field against the character’s gender', () => {
+    const data = { buttocks: '(flat_ass:0.6)', penis: 'large_penis' }
+    expect(cleanBody(data, 'male')).toEqual(data)
+    expect(cleanBody(data, 'female')).toEqual({ buttocks: '(flat_ass:0.6)' })
+  })
+
+  it('draws only his own pools, with average most often for backside and penis', () => {
+    let averageBackside = 0
+    let averagePenis = 0
+    for (let i = 0; i < 100; i++) {
+      const body = drawBody('toned', [], at(i / 100), 'pectorals', 'male')
+      expect(body.hipsThighs).toBeUndefined()
+      expect([undefined, 'flat_ass', '(flat_ass:0.6)']).toContain(body.buttocks)
+      expect([undefined, 'small_penis', 'large_penis', 'huge_penis']).toContain(body.penis)
+      expect(body.pubicHair).not.toBe('female_pubic_hair')
+      if (!body.buttocks) averageBackside++
+      if (!body.penis) averagePenis++
+    }
+    expect(averageBackside).toBeGreaterThan(50)
+    expect(averagePenis).toBeGreaterThan(50)
   })
 })

@@ -1,6 +1,7 @@
 import type { BreakthroughPending } from '@shared/breakthrough'
 import type {
   BankedOpening,
+  BankedTextLedger,
   Character,
   LedgerResponse,
   PlaythroughRecord,
@@ -35,6 +36,8 @@ export interface TurnSnapshot {
   action: string
   /** The agreed hangout this turn is, so a retry replays it as one. */
   charId?: string
+  /** In-memory native invitation retry; never serialized into a save. */
+  retryInvitation?: (action: string) => void
   /** This turn handed over a gift; abandoning it hands the item back. */
   gift?: boolean
   /** This turn is the authored orientation scene, so a retry re-enters it. */
@@ -51,8 +54,10 @@ export interface TurnSnapshot {
   answeredReminder?: string
   /** This turn is a Scene Creator scene's opening, so a retry sends it again. */
   created?: boolean
-  /** The curveball and present this turn's scene rolled, so a retry opens on the same. */
-  sceneEvents?: { event: SceneEvent | null; gift: ReceivedGift | null }
+  /**
+   * The curveball, present and redraft this turn's scene rolled, so a retry opens on the same.
+   */
+  sceneEvents?: { event: SceneEvent | null; gift: ReceivedGift | null; redraft: boolean }
 }
 
 /**
@@ -106,6 +111,15 @@ export const loopState = {
 
   /** The next slot's opening, paid for and waiting for the boundary. */
   bankedOpening: null as BankedOpening | null,
+
+  /** A held night is settling its texts without crossing another slot boundary. */
+  interludeEnding: false,
+  interludeStatusDone: null as (() => void) | null,
+  interludeLineDone: null as (() => void) | null,
+  /** A row line reloads the held landing before its choice took effect. */
+  interludeBase: null as SaveDraft | null,
+  /** The held night's paid texting ledger, until its ending applies it. */
+  nightLedger: null as BankedTextLedger | null,
 
   /** An exam's opening, in flight while the player answers; null after a reload. */
   examOpening: null as Promise<BankedOpening | null> | null,
@@ -179,6 +193,9 @@ export const loopState = {
 
   /** The resolved ledger, held until playback drains alongside the store's `sceneEnding`. */
   pendingLedgerResult: null as LedgerResponse | null,
+
+  /** The idle held replies that ledger read, and the only ones the boundary marks as counted. */
+  pendingLedgerHeld: new Set<string>() as ReadonlySet<string>,
 
   /** Everyone who was in the scene being wrapped up — the ledger's cast, kept for its retry. */
   closingCast: null as Character[] | null,
@@ -276,6 +293,8 @@ export function resetTurnSlice(): void {
   loopState.endBase = null
   loopState.endLines = null
   loopState.statusBase = null
+  loopState.interludeBase = null
+  loopState.interludeLineDone = null
 }
 
 /**
@@ -315,6 +334,7 @@ export function resetLoopState(): void {
   loopState.endingToken = {}
   loopState.sceneCall = null
   loopState.pendingLedgerResult = null
+  loopState.pendingLedgerHeld = new Set()
   loopState.lastLedgerPrompt = null
   loopState.lastTextLedgerPrompt = null
   loopState.lastIntroPrompt = null
@@ -341,6 +361,11 @@ export function resetLoopState(): void {
   loopState.modalQueue = Promise.resolve()
   // Whatever save is loaded next brings its own opening off disk.
   loopState.bankedOpening = null
+  loopState.interludeEnding = false
+  loopState.interludeStatusDone = null
+  loopState.interludeLineDone = null
+  loopState.interludeBase = null
+  loopState.nightLedger = null
   // An in-flight prefetch is simply abandoned; the next armed hangout makes its own call.
   loopState.hangoutPrefetch = null
   // Abandoned the same way; the bytes it holds are released separately, by `dropEndingArt`.

@@ -1,3 +1,4 @@
+import { externalObjectInfo, fetchObjectInfo, forgetExternalObjectInfo } from './comfyObjectInfo'
 import { MOD_ID_RULE } from '@vx/modkit/host/shared'
 import { enqueue } from '@shared/jobQueue'
 import { spawn, type ChildProcess } from 'child_process'
@@ -12,7 +13,9 @@ import {
   buildOutfitBasePrompt,
   type PromptEdit
 } from '@shared/imagePrompt'
+import { defaultTagsOf, type DefaultTags } from '@shared/defaultTags'
 import { COMFY_HOST } from '@shared/setupManifest'
+import { registeredNodePacks } from './comfyNodePacks'
 import {
   characterLoraOf,
   COMFY_MODEL_SLOTS,
@@ -33,8 +36,10 @@ import {
   type ComfyModelRole,
   type ComfyModelSlot,
   type ComfyProbe,
-  type ComfySource
+  type ComfySource,
+  type DrawnLora
 } from '@shared/comfyModels'
+import { customCgLoraOf } from '@shared/customCgs'
 import { appError, isAppError, messageOf, tailOf, toAppError, truncate } from '@shared/errors'
 import { isEmotion } from '@shared/emotions'
 import { baseRel, cgRel, expressionRel, faceRel, outfitRel } from '@shared/characterFiles'
@@ -91,7 +96,6 @@ const STATS_TIMEOUT_MS = 5_000
 const UPLOAD_TIMEOUT_MS = 60_000
 const SUBMIT_TIMEOUT_MS = 30_000
 const VIEW_TIMEOUT_MS = 120_000
-const OBJECT_INFO_TIMEOUT_MS = 30_000
 
 /** Which ComfyUI one job draws on, read off the settings once, when the job is queued. */
 export interface ComfyTarget {
@@ -100,9 +104,11 @@ export interface ComfyTarget {
   picks: ComfyModelPicks | undefined
   /** The weight its LoRA is drawn at, where the picks keep one. */
   loraWeight: number
+  /** The default tags every prompt of the job opens with. */
+  tags: DefaultTags
 }
 
-/** The ComfyUI the settings name right now, with the models it draws with. */
+/** The ComfyUI the settings name right now, with the models and the default tags it draws with. */
 export async function resolveTarget(): Promise<ComfyTarget> {
   const settings = await getSettings()
   const source = comfySourceOf(settings)
@@ -110,7 +116,8 @@ export async function resolveTarget(): Promise<ComfyTarget> {
     source,
     baseUrl: source === 'external' ? comfyUrlOf(settings) : MANAGED_URL,
     picks: comfyPicksOf(settings, source),
-    loraWeight: loraWeightOf(settings, source)
+    loraWeight: loraWeightOf(settings, source),
+    tags: defaultTagsOf(settings)
   }
 }
 
@@ -124,6 +131,9 @@ const MANAGED_KEY = keyOf({ source: 'managed', baseUrl: MANAGED_URL })
 
 /** The loader every sampling graph draws her own LoRA through, chained after the style LoRA. */
 const CHARACTER_LORA_NODE = '100'
+
+/** The loader the CG graph draws a custom pair's position LoRA through, chained after hers. */
+const POSITION_LORA_NODE = '101'
 
 /** Node ids overwritten in `assets/workflows/characterBase.json`. */
 const BASE_NODE = {
@@ -164,6 +174,7 @@ const EXPRESSION_NODE = {
 const CG_NODE = {
   seed: '14',
   characterLora: CHARACTER_LORA_NODE,
+  positionLora: POSITION_LORA_NODE,
   positivePrompt: '4',
   detailerPositivePrompt: '50',
   negativePrompt: '5',
@@ -183,6 +194,25 @@ const HANDS_NODE = {
   sourceImage: '10',
   paintImage: '80',
   poseImage: '39',
+  detailer: '20',
+  saveImage: '9',
+  regionSaveImage: '79'
+} as const
+
+/**
+ * Node ids overwritten in `assets/workflows/characterRepaint.json`; `sourceImage` is the neutral
+ * sprite flattened on white, `paintImage` the strokes laid over it and `maskImage` everything
+ * painted or marked, and the graph has two sinks as the hands graph does.
+ */
+const REPAINT_NODE = {
+  seed: '14',
+  characterLora: CHARACTER_LORA_NODE,
+  positivePrompt: '4',
+  negativePrompt: '5',
+  sourceImage: '10',
+  paintImage: '80',
+  maskImage: '90',
+  detailer: '20',
   saveImage: '9',
   regionSaveImage: '79'
 } as const
@@ -275,6 +305,7 @@ const verified = new Map<string, Record<string, unknown>>()
 
 /** Forgets every verification of a player's own server. */
 function forgetExternal(): void {
+  forgetExternalObjectInfo()
   for (const key of [...verified.keys()]) if (key.startsWith('external ')) verified.delete(key)
 }
 
@@ -484,23 +515,6 @@ async function workflowClasses(): Promise<Set<string>> {
   return wanted
 }
 
-/** The server's whole `/object_info` listing: every class it loaded, with each input's options. */
-async function fetchObjectInfo(baseUrl: string): Promise<Record<string, unknown>> {
-  try {
-    const response = await fetch(`${baseUrl}/object_info`, {
-      signal: AbortSignal.timeout(OBJECT_INFO_TIMEOUT_MS)
-    })
-    if (!response.ok) throw new Error(`HTTP ${response.status} from /object_info`)
-    return (await response.json()) as Record<string, unknown>
-  } catch (err) {
-    throw appError(
-      'COMFY_UNREACHABLE',
-      'Could not ask ComfyUI which nodes it loaded.',
-      messageOf(err)
-    )
-  }
-}
-
 /** The classes the workflows name that a listing lacks, sorted. */
 async function missingClasses(objectInfo: Record<string, unknown>): Promise<string[]> {
   return [...(await workflowClasses())].filter((name) => !(name in objectInfo)).sort()
@@ -508,7 +522,7 @@ async function missingClasses(objectInfo: Record<string, unknown>): Promise<stri
 
 /** The lines naming what a server lacks, each pack's classes under it and ComfyUI's own last. */
 function missingNodeLines(classes: readonly string[]): string {
-  return groupMissingNodes(classes)
+  return groupMissingNodes(classes, registeredNodePacks())
     .map((group) =>
       group.pack === null
         ? `Missing core nodes (update ComfyUI, tested on v0.34): ${group.classes.join(', ')}.`
@@ -628,13 +642,14 @@ function missingModel(
 
 /**
  * Refuses a graph naming a model the server does not list, asking the server again once first,
- * since the player may have added the file since the listing was kept. Her own LoRA's loader,
- * where the graph keeps one, is named as hers.
+ * since the player may have added the file since the listing was kept. The character's own
+ * LoRA's loader, where the graph keeps one, is named as the character's, and a custom pair's as
+ * the CG's.
  */
 async function assertGraphModels(
   target: ComfyTarget,
   workflow: ComfyWorkflow,
-  characterLoraNode?: string
+  { characterLora: characterLoraNode, positionLora: positionLoraNode }: GenerationNodes
 ): Promise<void> {
   let missing = missingModel(workflow, await listingFor(target))
   if (missing) {
@@ -645,15 +660,22 @@ async function assertGraphModels(
   if (missing && missing.node === characterLoraNode) {
     throw appError(
       'COMFY_MODEL_MISSING',
-      `ComfyUI does not have her LoRA, ${missing.value}.`,
-      "Add it to ComfyUI's LoRA folder, or pick another under her Generation settings."
+      `LoRA ${missing.value} is missing.`,
+      "Please re-upload it to the folder and try again."
+    )
+  }
+  if (missing && missing.node === positionLoraNode) {
+    throw appError(
+      'COMFY_MODEL_MISSING',
+      `Position LoRA ${missing.value} is missing.`,
+      "Please re-upload it to the folder and try again."
     )
   }
   if (missing) {
     throw appError(
       'COMFY_MODEL_MISSING',
-      `ComfyUI does not have the ${missing.label.toLowerCase()} ${missing.value}.`,
-      'Pick another on the ComfyUI tab of Settings.'
+      `${missing.label} ${missing.value} is missing.`,
+      'Please pick another on the ComfyUI tab of Settings.'
     )
   }
 }
@@ -1138,12 +1160,18 @@ interface GenerationNodes {
   detailerPositivePrompt?: string
   /** ControlNet skeleton `LoadImage`; every graph has one. */
   poseImage?: string
-  /** Source `LoadImage`; the expression, cutout and hands graphs. */
+  /** Source `LoadImage`; the expression, cutout, hands and repaint graphs. */
   sourceImage?: string
-  /** The painted-strokes `LoadImage`; the hands graph only. */
+  /** The painted-strokes `LoadImage`; the hands and repaint graphs. */
   paintImage?: string
+  /** The `LoadImage` of everything to redraw; the repaint graph only. */
+  maskImage?: string
+  /** The detailer whose denoise a job sets; the hands and repaint graphs. */
+  detailer?: string
   /** Her own LoRA's loader; every graph that samples. */
   characterLora?: string
+  /** A custom CG pair's position LoRA's loader; the CG graph only. */
+  positionLora?: string
   /** The face mask's sink; the expression graph only. */
   faceSaveImage?: string
   /** The changed region's sink; the hands graph only, and required where it is named. */
@@ -1168,13 +1196,19 @@ interface GenerationSpec {
   /** What `nodes.seed` is set to, where the graph names one. */
   seed?: number
   /** Her own LoRA for `nodes.characterLora`, or null to take that loader out of the graph. */
-  lora?: { name: string; weight: number } | null
+  lora?: DrawnLora | null
+  /** The pair's position LoRA for `nodes.positionLora`, or null to take that loader out. */
+  positionLora?: DrawnLora | null
   /** Staged filename for `nodes.poseImage`, if the graph has one. */
   poseImageName?: string
   /** Staged filename for `nodes.sourceImage`, if the graph has one. */
   sourceImageName?: string
   /** Staged filename for `nodes.paintImage`, if the graph has one. */
   paintImageName?: string
+  /** Staged filename for `nodes.maskImage`, if the graph has one. */
+  maskImageName?: string
+  /** What `nodes.detailer`'s denoise is set to, where the graph names one. */
+  denoise?: number
   /** Where the finished image lands. */
   destPath: string
   /** How the finished image and the hand fix's region are kept; the face mask is lossless. */
@@ -1285,6 +1319,12 @@ async function runGraph(spec: GenerationSpec, options: RunOptions): Promise<stri
   if (nodes.paintImage && spec.paintImageName) {
     node(nodes.paintImage).inputs.image = spec.paintImageName
   }
+  if (nodes.maskImage && spec.maskImageName) {
+    node(nodes.maskImage).inputs.image = spec.maskImageName
+  }
+  if (nodes.detailer && spec.denoise !== undefined) {
+    node(nodes.detailer).inputs.denoise = spec.denoise
+  }
 
   // Only a job that wants the face mask keeps its branch.
   const faceSave: SaveTarget | null =
@@ -1306,18 +1346,13 @@ async function runGraph(spec: GenerationSpec, options: RunOptions): Promise<stri
   // The models go in once the graph is final, and what it then names is checked against the
   // server's own lists, so a missing file is named rather than turned down as a whole graph.
   applyModelPicks(workflow, resolvedPicks(target, await listingFor(target)), target.loraWeight)
-  // Hers after the picks, so a file of hers named as the style LoRA ships is never taken for it.
-  if (nodes.characterLora) {
-    const lora = node(nodes.characterLora)
-    if (spec.lora) {
-      lora.inputs.lora_name = spec.lora.name
-      lora.inputs.strength_model = spec.lora.weight
-      lora.inputs.strength_clip = spec.lora.weight
-    } else {
-      bypassLoraLoader(workflow, nodes.characterLora)
-    }
+  // Hers and the pair's after the picks, so a file named as the style LoRA ships is never taken
+  // for it.
+  if (nodes.characterLora) drawLora(workflow, spec.workflowFile, nodes.characterLora, spec.lora)
+  if (nodes.positionLora) {
+    drawLora(workflow, spec.workflowFile, nodes.positionLora, spec.positionLora)
   }
-  await assertGraphModels(target, workflow, nodes.characterLora)
+  await assertGraphModels(target, workflow, nodes)
 
   throwIfCancelled(signal)
   logJob(spec)
@@ -1363,6 +1398,23 @@ async function runGraph(spec: GenerationSpec, options: RunOptions): Promise<stri
   return destPath
 }
 
+/** Writes one LoRA into its loader, or takes the loader out of the graph where there is none. */
+function drawLora(
+  workflow: ComfyWorkflow,
+  workflowFile: string,
+  id: string,
+  lora: DrawnLora | null | undefined
+): void {
+  const loader = assertNode(workflow, id, workflowFile)
+  if (!lora) {
+    bypassLoraLoader(workflow, id)
+    return
+  }
+  loader.inputs.lora_name = lora.name
+  loader.inputs.strength_model = lora.weight
+  loader.inputs.strength_clip = lora.weight
+}
+
 /** The largest image handed back to a mod, before any mod-owned encoding. */
 const MOD_RENDER_BYTE_LIMIT = 32 * 1024 * 1024
 
@@ -1380,6 +1432,30 @@ export interface ComfyRenderRequest {
   seed?: number
   lora?: { name: string; weight: number } | null
   texts?: Record<string, string>
+}
+
+/**
+ * Refuses a mod's graph that names a class the server did not load, each one named under the
+ * pack that provides it, before anything is uploaded or queued.
+ */
+async function assertGraphClasses(
+  modId: string,
+  workflow: ComfyRenderRequest['workflow'],
+  target: ComfyTarget
+): Promise<void> {
+  const listing = await listingFor(target)
+  const missing = [...new Set(Object.values(workflow).map((node) => node.class_type))]
+    .filter((name) => !Object.hasOwn(listing, name))
+    .sort()
+  if (missing.length === 0) return
+  throw appError(
+    'COMFY_NODES_MISSING',
+    `ComfyUI is missing nodes ${modId}'s image needs.`,
+    missingNodeLines(missing) +
+      (target.source === 'external'
+        ? '\nInstall what is missing in your ComfyUI and restart it.'
+        : `\nComfyUI's log: ${getComfyLogPath()}`)
+  )
 }
 
 /** Queues a mod's graph through core's renderer and returns its checked image bytes. */
@@ -1429,6 +1505,8 @@ export async function renderComfyImage(
         throwIfCancelled(jobSignal)
         await start(target, report)
         throwIfCancelled(jobSignal)
+        await assertGraphClasses(modId, owned.workflow, target)
+        throwIfCancelled(jobSignal)
         await mkdir(getTempPath(), { recursive: true })
         scratch = await mkdtemp(join(getTempPath(), 'mod-render-'))
         const destPath = join(scratch, 'image.png')
@@ -1461,6 +1539,7 @@ export async function renderComfyImage(
         if (!imageTypeOf(bytes)) throw appError('RENDER_NOT_IMAGE', 'ComfyUI returned no readable image.')
         return new Uint8Array(bytes)
       } catch (err) {
+        if (target.source === 'external') forgetExternal()
         throwIfCancelled(jobSignal)
         throw toAppError(err, 'RENDER_FAILED')
       } finally {
@@ -1472,7 +1551,7 @@ export async function renderComfyImage(
 
 /** Her own LoRA as a job draws it, and the log suffix naming it; nothing where she has none. */
 function loraOfJob(character: Character): {
-  lora: { name: string; weight: number } | null
+  lora: DrawnLora | null
   logged: string
 } {
   const lora = characterLoraOf(character)
@@ -1632,13 +1711,15 @@ async function ensureCutBase(
 }
 
 /**
- * Hands the player's strokes to the server for the hands graph's `LoadImage`, under
- * {@link stageBase}'s scoped-name rule. **The alpha channel is the whole input** — node `80`'s
- * MASK is `1 − alpha`, so a PNG saved without one hands the graph an all-painted mask.
+ * Hands one layer the player drew to the server for a repair graph's `LoadImage`, under
+ * {@link stageBase}'s scoped-name rule, `name` saying which repair and which layer it is.
+ * **The alpha channel is the whole input** — a `LoadImage`'s MASK is `1 − alpha`, so a PNG
+ * saved without one hands the graph an all-painted mask.
  */
 async function stagePaint(
   charId: string,
   scope: string,
+  name: string,
   paint: Buffer,
   target: ComfyTarget
 ): Promise<string> {
@@ -1650,7 +1731,7 @@ async function stagePaint(
     )
   }
 
-  return uploadInput(target, `hands_paint_${charId}_${scope}.png`, paint)
+  return uploadInput(target, `${name}_${charId}_${scope}.png`, paint)
 }
 
 /**
@@ -1708,8 +1789,8 @@ export async function generateSprite(
         workflowFile: 'characterBase.json',
         nodes: BASE_NODE,
         prompts: set
-          ? buildOutfitBasePrompt(character, poseTags, set, edit)
-          : buildBasePrompt(character, poseTags, edit),
+          ? buildOutfitBasePrompt(character, poseTags, set, options.target.tags, edit)
+          : buildBasePrompt(character, poseTags, options.target.tags, edit),
         seed,
         lora,
         poseImageName: skeletonName,
@@ -1739,7 +1820,7 @@ export async function generateSprite(
       // The main-outfit prompt whichever the set: a face pass prompts for the face.
       workflowFile: 'characterExpression.json',
       nodes: EXPRESSION_NODE,
-      prompts: buildImagePrompt(character, poseTags, emotion, edit),
+      prompts: buildImagePrompt(character, poseTags, emotion, options.target.tags, edit),
       seed,
       lora,
       sourceImageName: sourceName,
@@ -1791,11 +1872,14 @@ export async function generateCg(
 
   const seed = seedOverride ?? character.generationSeed
   const { lora, logged } = loraOfJob(character)
+  // A stock CG never draws one, and a pair with none takes its loader out.
+  const positionLora = customCgLoraOf(character, position)
   const { poseTags, skeletonName } = await stagePose(character, options.target)
   const { positive, negative, detailerPositive } = buildCgPrompt(
     character,
     position,
     poseTags,
+    options.target.tags,
     edit
   )
 
@@ -1807,13 +1891,17 @@ export async function generateCg(
       detailerPositive,
       seed,
       lora,
+      positionLora,
       poseImageName: skeletonName,
       destPath: staged
         ? getStagedPath(character.charId, cgRel(position))
         : getCharacterCgPath(character.charId, position),
       format: 'lossy',
       label: `${character.charId} / cg:${position}`,
-      logContext: `seed=${seed}${logged}${edit !== undefined ? ', edited' : ''}`
+      logContext:
+        `seed=${seed}${logged}` +
+        (positionLora ? `, positionLora=${positionLora.name}@${positionLora.weight}` : '') +
+        (edit !== undefined ? ', edited' : '')
     },
     options
   )
@@ -1829,6 +1917,7 @@ export async function fixHands(
   character: Character,
   set: OutfitSet | null,
   paint: Buffer,
+  denoise: number,
   seed: number,
   jobOptions: JobOptions = {}
 ): Promise<{ cutout: Buffer; region: Buffer }> {
@@ -1848,7 +1937,7 @@ export async function fixHands(
   const { poseTags, skeletonName } = await stagePose(character, target)
   // Live only: a fix repairs the set on disk, and a staged run is a different set of images.
   const { sourceName } = await stageBase(charId, basePath, basePath, false, scope, target)
-  const paintName = await stagePaint(charId, scope, paint, target)
+  const paintName = await stagePaint(charId, scope, 'hands_paint', paint, target)
 
   // Both frames land in scratch and are read back: neither belongs in her folder, since what
   // is kept is the strokes and the sprites they repaired.
@@ -1861,18 +1950,19 @@ export async function fixHands(
         workflowFile: 'characterHands.json',
         nodes: HANDS_NODE,
         prompts: set
-          ? buildOutfitBasePrompt(character, poseTags, set)
-          : buildBasePrompt(character, poseTags),
+          ? buildOutfitBasePrompt(character, poseTags, set, target.tags)
+          : buildBasePrompt(character, poseTags, target.tags),
         seed,
         lora,
         poseImageName: skeletonName,
         sourceImageName: sourceName,
         paintImageName: paintName,
+        denoise,
         destPath: join(scratch, 'cutout.png'),
         regionDestPath: join(scratch, 'region.png'),
         format: 'raw',
         label: `${charId} / hands${suffix}`,
-        logContext: `pose=${character.pose}, seed=${seed}${logged}`
+        logContext: `pose=${character.pose}, seed=${seed}, denoise=${denoise}${logged}`
       },
       options
     )
@@ -1883,6 +1973,77 @@ export async function fixHands(
     }
   } finally {
     // A cancel between the two sinks leaves one PNG behind; nothing else sweeps this folder.
+    await rm(scratch, { recursive: true, force: true })
+  }
+}
+
+/**
+ * Redraws what the player painted or marked over one wardrobe: the cutout and the region
+ * changed, for the renderer to place, as the hand fix answers. **The source is the neutral
+ * sprite the strokes were drawn over, not the base frame**: the other repairs write the sprites
+ * and leave that frame behind, so it can be missing what the player sees. The graph leaves her
+ * face out of the region, since one patch over seven expressions would give them all one face.
+ */
+export async function repaintWardrobe(
+  character: Character,
+  set: OutfitSet | null,
+  source: Buffer,
+  paint: Buffer,
+  mask: Buffer,
+  denoise: number,
+  seed: number,
+  jobOptions: JobOptions = {}
+): Promise<{ cutout: Buffer; region: Buffer }> {
+  assertSafeCharId(character.charId)
+  if (set !== null) assertVocab(set, isOutfitSet, 'OUTFIT_SET_UNKNOWN', 'an outfit set')
+  throwIfCancelled(jobOptions.signal)
+  jobOptions.onProgress?.('Preparing')
+  const options = await runOptionsOf(jobOptions)
+  const { target } = options
+
+  const { charId } = character
+  const scope = set ?? 'default'
+  const suffix = set ? `_${set}` : ''
+
+  const { lora, logged } = loraOfJob(character)
+  // The pose's tags reach the prompt; its skeleton does not, since a crop is no full body.
+  const poseTags = await resolvePoseTags(character)
+  const sourceName = await uploadInput(target, `repaint_src_${charId}_${scope}.png`, source)
+  const paintName = await stagePaint(charId, scope, 'repaint_paint', paint, target)
+  const maskName = await stagePaint(charId, scope, 'repaint_mask', mask, target)
+
+  // Both frames land in scratch and are read back: nothing is hers until the player says yes.
+  const scratch = join(getTempPath(), `repaint-${randomUUID()}`)
+  try {
+    await mkdir(scratch, { recursive: true })
+    await runGenerationJob(
+      {
+        // The set's base prompt, no expression group, as the hand fix sends.
+        workflowFile: 'characterRepaint.json',
+        nodes: REPAINT_NODE,
+        prompts: set
+          ? buildOutfitBasePrompt(character, poseTags, set, target.tags)
+          : buildBasePrompt(character, poseTags, target.tags),
+        seed,
+        lora,
+        sourceImageName: sourceName,
+        paintImageName: paintName,
+        maskImageName: maskName,
+        denoise,
+        destPath: join(scratch, 'cutout.png'),
+        regionDestPath: join(scratch, 'region.png'),
+        format: 'raw',
+        label: `${charId} / repaint${suffix}`,
+        logContext: `pose=${character.pose}, seed=${seed}, denoise=${denoise}${logged}`
+      },
+      options
+    )
+
+    return {
+      cutout: await readFile(join(scratch, 'cutout.png')),
+      region: await readFile(join(scratch, 'region.png'))
+    }
+  } finally {
     await rm(scratch, { recursive: true, force: true })
   }
 }
@@ -1947,6 +2108,39 @@ export async function listLocalModels(): Promise<ComfyModelLists> {
     lists[slot.role] = [...new Set(names)].sort().map((name) => slot.prefix + name)
   }
   return lists
+}
+
+const MODEL_FOLDER_LOADERS = {
+  checkpoints: ['CheckpointLoaderSimple', 'ckpt_name'],
+  loras: ['LoraLoader', 'lora_name'],
+  diffusion_models: ['UNETLoader', 'unet_name'],
+  text_encoders: ['CLIPLoader', 'clip_name'],
+  vae: ['VAELoader', 'vae_name']
+} as const
+
+export type ComfyModelFolder = keyof typeof MODEL_FOLDER_LOADERS
+
+/**
+ * Lists one model folder as the matching ComfyUI loader names its files.
+ * @since Photo Feature 1.10.0
+ */
+export async function comfyModelFiles(folder: ComfyModelFolder, refresh = false): Promise<string[]> {
+  if (!Object.hasOwn(MODEL_FOLDER_LOADERS, folder)) {
+    throw appError('MODEL_UNKNOWN', 'That is not one of the model folders.', String(folder))
+  }
+  const target = await resolveTarget()
+  if (target.source === 'managed') return (await listModelFolder(getComfyModelDirPath(folder))).sort()
+
+  const key = keyOf(target)
+  const kept = verified.get(key)
+  const listing = (!refresh && kept) || await externalObjectInfo(target.baseUrl, refresh)
+  if (!listing) {
+    verified.delete(key)
+    throw appError('COMFY_UNREACHABLE', 'Could not ask ComfyUI which models it has.')
+  }
+  if (refresh && kept && verified.get(key) === kept) verified.delete(key)
+  const [loader, input] = MODEL_FOLDER_LOADERS[folder]
+  return [...new Set(nodeOptions(listing, loader, input))].sort()
 }
 
 /** Refuses a URL from the renderer that no ComfyUI could be asked at. */
@@ -2061,7 +2255,7 @@ export async function probe(url: string): Promise<ComfyProbe> {
   for (const slot of COMFY_MODEL_SLOTS) folders[slot.role] = located[slot.role].length > 0
   return {
     version,
-    missingNodes: groupMissingNodes(await missingClasses(objectInfo)),
+    missingNodes: groupMissingNodes(await missingClasses(objectInfo), registeredNodePacks()),
     models: modelListsOf(objectInfo),
     folders
   }

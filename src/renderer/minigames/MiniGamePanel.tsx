@@ -16,6 +16,7 @@ import {
   type MiniGameDef
 } from '@shared/minigames'
 import {
+  character,
   gestures,
   lift,
   panelUnderTab,
@@ -29,13 +30,16 @@ import {
   TitleTab,
   TurnField,
   dropTransientLines,
+  useGameFacts,
   useModalShell,
   useModOption,
+  useScene,
   useSceneInput,
-  veilIn
+  veilIn,
+  type SceneView
 } from '@vx/modkit/renderer'
+import { genderOf, PRONOUNS, pronounsOf } from '@vx/modkit/shared'
 import type { ScenePanelProps } from '../mods/hooks'
-import { useGameStore } from '../stores/gameStore'
 import { gameComponent, type GamePlay, type Opponent, type PlayResult } from './play'
 import { agreementAvailable, cancelMatch, checkpointResult, keptAgreed, saveSceneMiniGame, seatMatch, useTableStore, type Agreed, type OpenTable } from './session'
 import { tableRound } from './round'
@@ -99,6 +103,17 @@ const RESULT_BEAT_MS = 1800
 /** Nobody at the table but the reader. */
 const NO_ONE: Opponent[] = []
 
+const EMPTY_STAGE: readonly (string | null)[] = []
+/** Who is standing where on the stage, by id. */
+function stageOf(view: SceneView | null): readonly (string | null)[] {
+  return view?.stage ?? EMPTY_STAGE
+}
+
+/** The line on the box now. */
+function lineOf(view: SceneView | null) {
+  return view?.line ?? null
+}
+
 /**
  * The sitting a game she agreed to opens on, her skill still to come. What was agreed is read
  * against the game as it is set now: an option agreed under a wider content setting, then kept
@@ -137,9 +152,10 @@ export function MiniGamePanel({ theme, onClose }: ScenePanelProps): JSX.Element 
   const quiet = useModOption(MINI_GAMES, CHAT_OPTIONS.quiet)
   const lots = useModOption(MINI_GAMES, CHAT_OPTIONS.lots)
   const chattiness: Chattiness = quiet ? 'quiet' : lots ? 'lots' : 'some'
+  const reader = useGameFacts().readerPronouns
   const location = useScenePlace()
   // Who is standing where on the stage: left, middle, right.
-  const slots = useGameStore((s) => s.slots)
+  const slots = useScene(stageOf)
   // The game she agreed to, taken off the table's own state as the panel opens on it.
   const [agreed] = useState(() => {
     const due = useTableStore.getState().agreed ?? keptAgreed()
@@ -201,8 +217,8 @@ export function MiniGamePanel({ theme, onClose }: ScenePanelProps): JSX.Element 
     if (!agreed) return
     const game = gameById(agreed.gameId)
     const characters = agreed.charIds
-      .map((charId) => useGameStore.getState().characters[charId])
-      .filter((character) => character !== undefined)
+      .map((charId) => character(charId))
+      .filter((girl) => girl !== undefined)
     if (!game) return
     if (characters.length === 0) {
       setSitting(now => now ? { ...now, opponents: NO_ONE } : now)
@@ -215,6 +231,7 @@ export function MiniGamePanel({ theme, onClose }: ScenePanelProps): JSX.Element 
         return {
           charId: character.charId,
           name: nameOf(character.charId),
+          gender: genderOf(character),
           skill: skill.level,
           style: skill.style,
           biases: skill.biases
@@ -290,7 +307,7 @@ export function MiniGamePanel({ theme, onClose }: ScenePanelProps): JSX.Element 
   const ownsInput = Boolean(host && seated && Game)
   const hasInput = Boolean(host && seated && Game && (seated.opponents?.length || asked))
   const inputOpen = requiredInput || inputHover || inputPinned
-  const currentLine = useGameStore((state) => state.currentLine)
+  const currentLine = useScene(lineOf)
 
   function putChatAway(): void {
     setInputHover(false)
@@ -377,7 +394,7 @@ export function MiniGamePanel({ theme, onClose }: ScenePanelProps): JSX.Element 
     // The girl he names answers; where he names nobody, they take it in turns.
     const said = remark.toLowerCase()
     const her =
-      table.find((girl) => girl.name !== 'her' && said.includes(girl.name.toLowerCase())) ??
+      table.find((girl) => girl.name !== PRONOUNS[girl.gender].them && said.includes(girl.name.toLowerCase())) ??
       table[turnToAnswer.current++ % table.length]
     begin()
     const words = remark
@@ -392,6 +409,7 @@ export function MiniGamePanel({ theme, onClose }: ScenePanelProps): JSX.Element 
   const play = useMemo<GamePlay>(
     () => ({
       opponents: seated?.opponents ?? [],
+      reader,
       location,
       stepped: Boolean(seated?.game.stepped),
       aids: seated ? aidsOf(seated.game) : {},
@@ -420,10 +438,9 @@ export function MiniGamePanel({ theme, onClose }: ScenePanelProps): JSX.Element 
       },
       round: (ask) => {
         begin()
-        const characters = useGameStore.getState().characters
         const players = (seated?.opponents ?? [])
-          .map((girl) => characters[girl.charId])
-          .filter((character) => character !== undefined)
+          .map((girl) => character(girl.charId))
+          .filter((player) => player !== undefined)
         return tableRound(
           seated?.game.name ?? '',
           players,
@@ -453,7 +470,7 @@ export function MiniGamePanel({ theme, onClose }: ScenePanelProps): JSX.Element 
         setResult(ended)
       }
     }),
-    [seated?.game.name, seated?.game.stepped, seated?.game.playByPlay, seated?.opponents, seated?.stake, seated?.options, chattiness, location]
+    [seated?.game.name, seated?.game.stepped, seated?.game.playByPlay, seated?.opponents, seated?.stake, seated?.options, chattiness, location, reader]
   )
 
   function leave(ended: PlayResult): void {
@@ -499,7 +516,7 @@ export function MiniGamePanel({ theme, onClose }: ScenePanelProps): JSX.Element 
       return
     }
     setWords(
-      `I ask ${namesOf(offer.charIds)} if ${offer.charIds.length > 1 ? 'they want' : 'she wants'} to play a game of ${offer.game.name}.`
+      `I ask ${namesOf(offer.charIds)} if ${offer.charIds.length > 1 ? 'they want' : `${pronounsOf(character(offer.charIds[0])).they} wants`} to play a game of ${offer.game.name}.`
     )
     setAsking(offer)
   }
@@ -515,6 +532,8 @@ export function MiniGamePanel({ theme, onClose }: ScenePanelProps): JSX.Element 
 
   const title = asking ? `Ask ${namesOf(asking.charIds)}` : 'Play a game'
   const against = seated?.opponents?.[0]
+  /** The one at the table, in her own words, for a line that names nobody. */
+  const theOne = pronounsOf(character(against?.charId ?? agreed?.charIds[0] ?? ''))
   /** Everyone at the table, judged yet or not, as the reader calls them. */
   const tableNames =
     seated?.opponents?.map((girl) => girl.name) ?? (agreed?.charIds ?? []).map(nameOf)
@@ -604,7 +623,7 @@ export function MiniGamePanel({ theme, onClose }: ScenePanelProps): JSX.Element 
             </GameGuard>
           ) : (
             <p className="vu-empty">
-              {tableNames.length > 1 ? 'They are getting settled…' : 'She is getting settled…'}
+              {tableNames.length > 1 ? 'They are getting settled…' : `${theOne.They} is getting settled…`}
             </p>
           )}
           {/* The way on, at a table read at the reader's own pace, while something waits on it. */}
@@ -639,7 +658,7 @@ export function MiniGamePanel({ theme, onClose }: ScenePanelProps): JSX.Element 
                       ...(soFar.current.length > 0
                         ? { account: soFar.current }
                         : situation.current
-                          ? { account: [`How it stood when he left: ${situation.current}`] }
+                          ? { account: [`How it stood when the reader left: ${situation.current}`] }
                           : {})
                     })
                   : dismiss()
@@ -713,7 +732,7 @@ export function MiniGamePanel({ theme, onClose }: ScenePanelProps): JSX.Element 
                       ? `${answering} is answering…`
                       : tableNames.length > 1
                         ? 'Say something to the table…'
-                        : `Say something to ${against?.name ?? 'her'}…`
+                        : `Say something to ${against?.name ?? theOne.them}…`
               }
               multiline
             />
@@ -774,7 +793,7 @@ export function MiniGamePanel({ theme, onClose }: ScenePanelProps): JSX.Element 
               <TextField
                 id="minigame-ask-text"
                 label="What you say"
-                hint="Your turn in the scene. Say it your way, and name what is riding on it if you like. She may say no."
+                hint={`Your turn in the scene. Say it your way, and name what is riding on it if you like. ${asking && asking.charIds.length === 1 ? pronounsOf(character(asking.charIds[0])).They : 'They'} may say no.`}
                 value={words}
                 onChange={setWords}
                 maxLength={400}

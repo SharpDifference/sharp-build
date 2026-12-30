@@ -192,6 +192,16 @@ export function withoutLocalFields(request: StructuredRequest): StructuredReques
   return clean
 }
 
+/** A whole reply's token usage as the provider reports it, Gemini's or the OpenAI wire's. */
+function usageIn(raw: string): unknown {
+  try {
+    const parsed = JSON.parse(raw) as { usageMetadata?: unknown; usage?: unknown } | null
+    return parsed?.usageMetadata ?? parsed?.usage ?? undefined
+  } catch {
+    return undefined
+  }
+}
+
 /**
  * Sends one call, with the schema or without it, and returns the reply's text with the stream's
  * skipped-frame and ignored-line tallies; the one attempt body both public calls share.
@@ -213,11 +223,15 @@ async function sendRequest(
   const model = modelToRun(settings, request.kind)
   // Against the model that will actually run, so a secondary that takes fewer levels than the
   // primary falls to its own default rather than 400ing.
-  const thinkingLevel = reasoningToSend(settings, model.id, request.minThinking)
+  const thinkingLevel = reasoningToSend(settings, model.id, request.thinking, request.minThinking)
   // Absent is `priority` under Gemini, and none at all for a custom endpoint.
   const serviceTier = serviceTierToSend(settings)
-  // The player's own cap where a custom endpoint names one, else the pinned ceiling.
-  const maxOutputTokens = maxOutputTokensOf(settings) ?? MAX_OUTPUT_TOKENS
+  // The player's own cap where a custom endpoint names one, else the pinned ceiling, lowered to
+  // the request's own ceiling where it names a smaller one.
+  const maxOutputTokens = Math.min(
+    maxOutputTokensOf(settings) ?? MAX_OUTPUT_TOKENS,
+    request.maxOutputTokens ?? MAX_OUTPUT_TOKENS
+  )
   // `{}` under Gemini; a custom endpoint's stored sampling values, under their wire keys.
   const sampling = {
     ...samplingOf(settings),
@@ -252,7 +266,7 @@ async function sendRequest(
       .map(([wire, value]) => `${wire}=${value}`)
       .join(',')
     console.log(
-      `[llm] → ${log.what} (thinking=${thinkingLevel}, tier=${serviceTier ?? 'none'}` +
+      `[llm] → ${log.what} (thinking=${thinkingLevel}, row=${request.thinking}, tier=${serviceTier ?? 'none'}` +
         `, maxTokens=${maxOutputTokens}` +
         `, schema=${plainText ? 'none' : request.schema.name}` +
         `${request.cacheKey ? `, cacheKey=${request.cacheKey}` : ''}` +
@@ -378,6 +392,8 @@ async function sendRequest(
         generated = adapter.generatedTokensOf(raw)
         reasoning = adapter.reasoningOf?.(raw) ?? ''
         content = adapter.contentOf(raw, provider.label)
+        const usage = usageIn(raw)
+        if (usage) outcome = ` usage=${JSON.stringify(usage)}`
       }
 
       const responseMs = elapsed()

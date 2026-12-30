@@ -1,4 +1,6 @@
-import { useState, type JSX } from 'react'
+import { useEffect, useRef, useState, type JSX } from 'react'
+import { compareModVersions } from '@shared/modUpdates'
+import { compatibilityWarning } from '@shared/modCompatibility'
 import { createPortal } from 'react-dom'
 import { AnimatePresence, motion } from 'motion/react'
 import {
@@ -11,16 +13,21 @@ import {
   type ModDef,
   type ModSwitches
 } from '@shared/mods'
-import { sessionRow, type ModSessionEntry } from '@shared/modSession'
+import { isBuiltInRow, sessionRow, type ModSessionEntry } from '@shared/modSession'
 import { ConfirmModal } from '../components/ConfirmModal'
 import { useModalShell } from '../components/useModalShell'
 import { TitleTab } from '../components/TitleTab'
-import { modDetail, optionPreview } from '../mods/hooks'
-import { isWebBuild } from '../platform'
+import { modDetail, optionControl, optionPreview } from '../mods/hooks'
+import { SlotBoundary } from '../mods/ModSlot'
+import { ModAction, ModRowError, ModVersionUnavailable, ModsInstallQuestion, ModsProgress, ModsSources } from './ModsInstallPanels'
+import { ModsBrowse, type BrowseSelection } from './ModsBrowse'
+import { ModsRestartOffer } from './ModsRestartOffer'
+import { useModInstallerPanel } from './useModInstallerPanel'
 import { ModsAuthorsFold } from './ModsAuthorsFold'
 import { notRunningLine, useModSessionStore } from '../stores/modSessionStore'
 import { useModsStore } from '../stores/modsStore'
 import { useUiStore } from '../stores/uiStore'
+import { openModMigration, useModMigrationStore } from '../stores/modMigrationStore'
 import { gestures, lift, press, panelUnderTab, veilIn } from './motion'
 import '../vu_styles/Mods.css'
 
@@ -43,8 +50,9 @@ function scopeWords(mod: ModDef): string {
 
 /** Where a mod came from, in a word for its tag. */
 function originWords(session: ModSessionEntry | undefined): string {
-  if (!session) return 'built in'
-  return session.dev ? 'from folder' : 'installed'
+  // A built-in with a main entry has a session row too.
+  if (!session || isBuiltInRow(session)) return 'part of this build'
+  return session.dev ? 'developer folder' : 'installed folder'
 }
 
 /** The folder's own name, which is what a row has room for. */
@@ -115,12 +123,37 @@ export interface ModWarning {
  */
 export function ModsModal({ theme, onClose, inGame = false, warn }: ModsModalProps): JSX.Element | null {
   const closeModal = useUiStore((s) => s.closeModal)
-  const close = onClose ?? ((): void => closeModal('mods'))
+  const panel = useModInstallerPanel(inGame || useUiStore.getState().view === 'game')
+  const [tab, setTab] = useState<'Installed' | 'Browse' | 'Sources'>('Installed')
+  const [browseMod, setBrowseMod] = useState<BrowseSelection | null>(null)
+  const tabs = ['Installed', 'Browse', 'Sources'] as const
+  const close = (): void => {
+    if (panel.busy) return
+    if (onClose) onClose()
+    else closeModal('mods')
+  }
   const [asking, setAsking] = useState<{ change: ModChange; warning: ModWarning } | null>(null)
+  const migration = useModMigrationStore((state) => state.offer)
+  const migrating = useModMigrationStore((state) => state.open)
+  // The offer installs on its own panel: once it closes, this screen reads the disk again.
+  const wasMigrating = useRef(migrating)
+  useEffect(() => {
+    if (wasMigrating.current && !migrating) void panel.reread().catch(() => {})
+    wasMigrating.current = migrating
+  }, [migrating])
+  const migrationNames = panel.desktop && !inGame && useUiStore.getState().view !== 'game'
+    ? (migration?.rows ?? []).filter((row) => !Object.hasOwn(panel.pending?.current ?? {}, row.id)).map((row) => row.name)
+    : []
 
   /** Makes a change, or asks first where the screen underneath says it costs something. */
   function request(change: ModChange): void {
-    const warning = warn?.(change) ?? null
+    const existing = warn?.(change) ?? null
+    const mod = MODS.find((entry) => entry.id === change.modId)
+    const compatibility = change.on && change.optionId === null && mod
+      ? compatibilityWarning(mod, __APP_VERSION__) : null
+    const warning = compatibility
+      ? { title: 'Compatibility unconfirmed', message: [compatibility, existing?.message].filter(Boolean).join('\n\n'), confirmText: existing?.confirmText ?? 'Enable anyway' }
+      : existing
     if (warning) setAsking({ change, warning })
     else apply(change)
   }
@@ -137,13 +170,18 @@ export function ModsModal({ theme, onClose, inGame = false, warn }: ModsModalPro
   const running = useModSessionStore((s) => s.running)
   const dataNotes = useModSessionStore((s) => s.dataNotes)
   // A library has no switch and no row; the mods that need it name it on theirs.
+  const priority = new Set(panel.updates.filter(({ mod, offer }) => offer && mod.status === 'needs-update').map(({ mod }) => mod.id))
   const listed = MODS.filter((mod) => !mod.library)
+    .sort((a, b) => Number(priority.has(b.id)) - Number(priority.has(a.id)))
   // A folder whose manifest could not be read has no entry in the list: it gets a row of its own, by folder.
   const unreadable = table.mods.filter((mod) => mod.def === null)
   const sessionOf = (id: string): ModSessionEntry | undefined => sessionRow(table, id)
   const [selectedId, setSelectedId] = useState(listed[0]?.id ?? null)
 
-  const { host, overlayProps } = useModalShell(close)
+  const { host, overlayProps } = useModalShell(() => {
+    if (tab === 'Browse' && browseMod) setBrowseMod(null)
+    else close()
+  })
   if (!host) return null
 
   const selected = listed.find((mod) => mod.id === selectedId) ?? null
@@ -186,6 +224,55 @@ export function ModsModal({ theme, onClose, inGame = false, warn }: ModsModalPro
           </span>
         </header>
 
+        {panel.desktop && <>
+          <ModsRestartOffer panel={panel} />
+          <nav className="vu-mods-tabs" role="tablist" aria-label="Mods" onKeyDown={(event) => {
+            const index = tabs.indexOf(tab)
+            const next = event.key === 'ArrowRight' ? tabs[(index + 1) % tabs.length]
+              : event.key === 'ArrowLeft' ? tabs[(index + tabs.length - 1) % tabs.length]
+              : event.key === 'Home' ? tabs[0] : event.key === 'End' ? tabs[tabs.length - 1] : undefined
+            if (next) {
+              event.preventDefault()
+              setTab(next)
+              document.getElementById(`mods-tab-${next.toLowerCase()}`)?.focus()
+            }
+          }}>
+            {tabs.map((one) => <motion.button id={`mods-tab-${one.toLowerCase()}`} key={one} role="tab"
+              aria-selected={one === tab} aria-controls="mods-tab-panel" tabIndex={one === tab ? 0 : -1}
+              className="vu-btn vu-btn--quiet" type="button" {...gestures(false, lift, press)}
+              onClick={() => setTab(one)}>{one}</motion.button>)}
+          </nav>
+          <ModRowError panel={panel} id="screen" />
+          <ModRowError panel={panel} id="updates" />
+        </>}
+
+        {panel.desktop && <div className="vu-mods-tab-panel" id={tab === 'Browse' ? 'mods-tab-panel' : undefined}
+          role="tabpanel" aria-labelledby="mods-tab-browse" hidden={tab !== 'Browse'}>
+          <ModsBrowse panel={panel} active={tab === 'Browse'} selectedId={browseMod} setSelectedId={setBrowseMod} />
+        </div>}
+        {panel.desktop && tab === 'Sources' && <div className="vu-mods-tab-panel" id="mods-tab-panel" role="tabpanel" aria-labelledby="mods-tab-sources">
+          <ModsSources panel={panel} authors={<ModsAuthorsFold onChanged={panel.reread} />} trustSwitch={<Switch
+            id="mods-allow-main" label="Allow unreviewed main code" on={panel.allowMain} disabled={Boolean(panel.busy)} onChange={panel.setTrust} />} />
+        </div>}
+
+        {tab === 'Installed' && <div className="vu-mods-tab-panel" id="mods-tab-panel" role={panel.desktop ? 'tabpanel' : undefined}
+          aria-labelledby={panel.desktop ? 'mods-tab-installed' : undefined}>
+
+        {migrationNames.length > 0 && <section id="mods-migrate-banner" className="vu-mods-restart" aria-label="Bring your mods across">
+          <div>
+            <strong>Bring your mods across</strong>
+            <p>{migrationNames.join(' and ')} {migrationNames.length === 1 ? 'is' : 'are'} no longer part of this build.</p>
+          </div>
+          <div className="vu-mods-actions">
+            <ModAction id="mods-migrate-review" disabled={Boolean(panel.busy)} onClick={openModMigration}>Review</ModAction>
+          </div>
+        </section>}
+
+        {panel.desktop && panel.downloads.length > 0 && <div className="vu-mods-actions">
+          <ModAction id="mods-update-all" disabled={Boolean(panel.busy)} onClick={panel.updateAll}>Update all</ModAction>
+          <ModsProgress panel={panel} operation="updates" />
+        </div>}
+
         <div className="vu-mods-panes">
           {listed.length === 0 && unreadable.length === 0 && (
             <p id="mods-none" className="vu-mods-blurb">
@@ -198,6 +285,13 @@ export function ModsModal({ theme, onClose, inGame = false, warn }: ModsModalPro
               const session = sessionOf(mod.id)
               const isRunning = running(mod.id)
               const standing = standingOf(switches, mod, isRunning)
+              const install = panel.installed.find((entry) => entry.id === mod.id)
+              const update = panel.updates.find((entry) => entry.mod.id === mod.id)
+              const offer = update?.offer
+              const unavailable = update?.unavailable
+              const pending = panel.parts.some((entry) => entry.id === mod.id)
+              const previous = !isRunning && !shiftStart && !table.safeStart && install?.otherVersions.find((version) => compareModVersions(version, mod.version) < 0)
+              const libraries = mod.requires?.filter((id) => MODS.find((entry) => entry.id === id)?.library) ?? []
               return (
                 <li key={mod.id} className="vu-mods-row" data-selected={mod.id === selectedId}>
                   <button
@@ -210,6 +304,8 @@ export function ModsModal({ theme, onClose, inGame = false, warn }: ModsModalPro
                     <span className="vu-mods-name">{mod.name}</span>
                     <span className="vu-mods-meta">
                       {mod.author} · {scopeWords(mod)}
+                      {panel.desktop ? ` · ${mod.version}` : ''}
+                      {panel.desktop ? ` · ${install?.approved ? 'approved' : install?.source ? `from ${install.source}` : originWords(session)}` : ''}
                       {session?.dev ? ` · from folder ${folderName(session.folder)}` : ''}
                     </span>
                     {session && !isRunning && (
@@ -220,6 +316,11 @@ export function ModsModal({ theme, onClose, inGame = false, warn }: ModsModalPro
                     {session && isRunning && session.warnings.length > 0 && (
                       <span className="vu-mods-row-line">{session.warnings.join(' · ')}</span>
                     )}
+                    {libraries.length > 0 && <span className="vu-mods-row-line">Uses {libraries.map(panel.nameOf).join(', ')}</span>}
+                    {install?.withdrawn && <span className="vu-mods-row-line" data-kind="needs">Withdrawn · {install.withdrawn}</span>}
+                    {install?.origin === 'installed' && !install.source && !install.approved && !install.listedSource &&
+                      <span className="vu-mods-row-line">Updates are unavailable because this mod's source is unknown.</span>}
+                    {unavailable?.problem && <ModVersionUnavailable version={unavailable.version} problem={unavailable.problem} />}
                     {dataNotes[mod.id] && <span className="vu-mods-row-line">{dataNotes[mod.id]}</span>}
                   </button>
                   <span className="vu-mods-standing" data-kind={standing.kind}>
@@ -235,6 +336,22 @@ export function ModsModal({ theme, onClose, inGame = false, warn }: ModsModalPro
                       request({ modId: mod.id, optionId: null, on })
                     }}
                   />
+                  {panel.desktop && (install?.origin === 'installed' || pending || panel.error?.key === mod.id) && <div className="vu-mods-row-actions">
+                    <div className="vu-mods-actions">
+                      {pending ? <ModAction disabled={Boolean(panel.busy)} onClick={() => panel.undo(mod.id)}>Undo</ModAction> : <>
+                        {offer && <ModAction disabled={Boolean(panel.busy)} onClick={() =>
+                          install?.otherVersions.includes(offer.release.version)
+                            ? panel.goBack(mod.id, offer.release.version)
+                            : panel.plan({
+                              kind: 'install', mods: { [mod.id]: { version: offer.release.version, source: offer.source.url } }
+                            }, mod.id)}>Update to {offer.release.version}</ModAction>}
+                        {previous && <ModAction disabled={Boolean(panel.busy)} onClick={() => panel.goBack(mod.id, previous)}>Go back to {previous}</ModAction>}
+                        <ModAction disabled={Boolean(panel.busy)} onClick={() => panel.plan({ kind: 'remove', id: mod.id }, mod.id)}>Remove</ModAction>
+                      </>}
+                    </div>
+                    <ModsProgress panel={panel} operation={mod.id} />
+                    <ModRowError panel={panel} id={mod.id} />
+                  </div>}
                 </li>
               )
             })}
@@ -247,6 +364,14 @@ export function ModsModal({ theme, onClose, inGame = false, warn }: ModsModalPro
                     Not running this session: {mod.message}
                   </span>
                 </span>
+                {panel.desktop && !mod.dev && <div className="vu-mods-row-actions">
+                  <div className="vu-mods-actions">
+                    {panel.parts.some((entry) => entry.id === mod.id)
+                      ? <ModAction disabled={Boolean(panel.busy)} onClick={() => panel.undo(mod.id)}>Undo</ModAction>
+                      : <ModAction disabled={Boolean(panel.busy)} onClick={() => panel.plan({ kind: 'remove', id: mod.id }, mod.id)}>Remove</ModAction>}
+                  </div>
+                  <ModRowError panel={panel} id={mod.id} />
+                </div>}
               </li>
             ))}
           </ul>
@@ -259,9 +384,17 @@ export function ModsModal({ theme, onClose, inGame = false, warn }: ModsModalPro
                   by {selected.author} · version {selected.version}
                 </p>
               </div>
+              <p className="vu-mods-note">
+                Supports Venus University: {selected.game ?? 'not declared'} · running {__APP_VERSION__}
+              </p>
+              {compatibilityWarning(selected, __APP_VERSION__) && (
+                <p className="vu-mods-note" data-kind="needs" role="status">
+                  {compatibilityWarning(selected, __APP_VERSION__)}
+                </p>
+              )}
               <p className="vu-mods-blurb">{selected.blurb}</p>
               <p className="vu-mods-tags">
-                <span className="vu-mods-tag">{originWords(selectedSession)}</span>
+                <span className="vu-mods-tag">{panel.installed.find((row) => row.id === selected.id)?.approved ? 'approved' : originWords(selectedSession)}</span>
                 <span className="vu-mods-tag">{scopeWords(selected)}</span>
                 {selectedSession?.manifest && <span className="vu-mods-tag">kit {selectedSession.manifest.kit}</span>}
               </p>
@@ -308,11 +441,22 @@ export function ModsModal({ theme, onClose, inGame = false, warn }: ModsModalPro
                 <ul className="vu-mods-options">
                   {selected.options.map((option, index, all) => {
                     if (!option.group) {
+                      const Control = optionControl(selected.id, option.id)
                       return (
                         <li key={option.id} className="vu-mods-option">
                           <span className="vu-mods-option-text">
                             <span className="vu-mods-option-label">{option.label}</span>
                             <span className="vu-mods-option-hint">{option.hint}</span>
+                            {Control && (
+                              <span className="vu-mods-option-control">
+                                <SlotBoundary slot="optionControls" modId={selected.id}>
+                                  <Control
+                                    optionId={option.id}
+                                    on={optionOn(switches, selected.id, option.id)}
+                                  />
+                                </SlotBoundary>
+                              </span>
+                            )}
                           </span>
                           <Switch
                             id={`mods-option-${selected.id}-${option.id}`}
@@ -380,15 +524,15 @@ export function ModsModal({ theme, onClose, inGame = false, warn }: ModsModalPro
           </p>
         </div>
 
-        {/* The browser build installs nothing, so it has no folders to load from. */}
-        {!isWebBuild() && <ModsAuthorsFold />}
+        </div>}
 
         <div className="vu-foot">
           <motion.button
             id="mods-close"
             className="vu-btn vu-btn--primary vu-paper vu-btn--panel"
             type="button"
-            {...gestures(false, lift, press)}
+            disabled={Boolean(panel.busy)}
+            {...gestures(Boolean(panel.busy), lift, press)}
             onClick={close}
           >
             Close
@@ -396,6 +540,9 @@ export function ModsModal({ theme, onClose, inGame = false, warn }: ModsModalPro
         </div>
       </motion.div>
 
+      <AnimatePresence>
+        {panel.question && <ModsInstallQuestion key="mods-installer-question" panel={panel} theme={theme} />}
+      </AnimatePresence>
       <AnimatePresence>
         {asking && (
           <ConfirmModal

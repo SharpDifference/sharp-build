@@ -1,6 +1,9 @@
+import { savedPhoto } from '../src/shared/photoTypes'
+import { photoCalls } from './fixtures/photoCalls'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Character, Result } from '@shared/types'
 import { character, restoreApi, stubApi } from './fixtures'
+import photoMod from '../src/shared/modEntries/photo-feature'
 
 /**
  * That the photo feature's *order of events* is what it has to be.
@@ -21,7 +24,7 @@ stubApi({ jobs: { onProgress: () => () => {} } })
 type ReserveName = (
   playthroughId: string,
   character: Character,
-  kind: string
+  inSave: readonly string[]
 ) => Promise<Result<string>>
 
 type GeneratePhoto = (
@@ -79,10 +82,10 @@ async function photosSwitched(on: boolean): Promise<void> {
   const { useSettingsStore } = await import('../src/renderer/stores/settingsStore')
   const { useSetupStore } = await import('../src/renderer/stores/setupStore')
   const { useModsStore } = await import('../src/renderer/stores/modsStore')
-  const { setPhotoSwitches } = await import('../src/shared/photoSwitches')
+  const { setRendererPhotoSwitches } = await import('./fixtures/photoSwitchState')
   // The mod itself is off until switched on; the option is what these tests move.
   useModsStore.setState({ switches: { on: { 'photo-feature': true }, options: {} } })
-  setPhotoSwitches({ photos: on })
+  setRendererPhotoSwitches({ photos: on })
   useSettingsStore.setState({ settings: { comfyDeferred: false } as never })
   useSetupStore.setState({ status: { comfyReady: true } as never })
 }
@@ -99,22 +102,41 @@ async function loaded(): Promise<{
   await import('../src/renderer/mods')
   await photosSwitched(true)
   useGameStore.setState({
-    playthroughId: '1',
+    playthroughId: '1', chars: ['c1'],
     characters: { c1: { charId: 'c1', firstName: 'Gwen' } } as never,
     charInfo: {}
   })
   const photoOf = (postId = 'p1'): Record<string, unknown> | undefined =>
-    useGameStore.getState().charInfo.c1?.feed?.find((one) => one.id === postId)
-      ?.photo as unknown as Record<string, unknown> | undefined
+    savedPhoto(useGameStore.getState().charInfo.c1?.feed?.find((one) => one.id === postId) ?? {}) as unknown as Record<string, unknown> | undefined
   return { useGameStore, post, photoOf }
 }
+
+it('keeps a manual look saved while the first photo rolls an empty look', async () => {
+  const { emptyPlayerLook } = await import('../src/shared/photoPlayerLook')
+  let stored = emptyPlayerLook()
+  stubApi({
+    jobs: { onProgress: () => () => {} },
+    ...photoCalls({
+      playerLook: async () => ({ ok: true, data: stored }),
+      savePlayerLook: async (_, look) => {
+        stored = look
+        return { ok: true, data: undefined }
+      }
+    })
+  })
+  await loaded()
+  const { loadOrRollPlayerLook, persistPlayerLook } = await import('../src/renderer/stores/photoPortrait')
+  const manual = { ...stored, head: 'brown hair' }
+  await Promise.all([loadOrRollPlayerLook('1', 'female'), persistPlayerLook('1', manual)])
+  expect(stored).toEqual(manual)
+})
 
 describe('a post that carries a picture', () => {
   it('reserves nothing for a picture the gate refuses', async () => {
     const api = pendingRender()
     stubApi({
       jobs: { onProgress: () => () => {} },
-      photo: { reserveName: api.reserve, generate: api.generate }
+      ...photoCalls({ reserveName: api.reserve, generate: api.generate })
     })
     const { post } = await loaded()
     await photosSwitched(false)
@@ -127,14 +149,14 @@ describe('a post that carries a picture', () => {
     const api = pendingRender()
     stubApi({
       jobs: { onProgress: () => () => {} },
-      photo: { reserveName: api.reserve, generate: api.generate, landed: notLanded }
+      ...photoCalls({ reserveName: api.reserve, generate: api.generate, landed: notLanded })
     })
     const { useGameStore, post, photoOf } = await loaded()
     const { postIsOut } = await import('../src/shared/heldPosts')
     const { contactFeedPosts } = await import('../src/renderer/stores/feedView')
     const { written, prepared } = heldPost()
 
-    post.holdPostPhoto('c1', written, prepared, () => {})
+    useGameStore.getState().appendFeedPost('c1', post.holdPostPhoto('c1', written, prepared, () => {}))
     expect(photoOf()).toEqual({
       tier: 'everyday',
       scene: 'on the grass',
@@ -159,11 +181,11 @@ describe('the held render', () => {
     const api = pendingRender()
     stubApi({
       jobs: { onProgress: () => () => {} },
-      photo: { reserveName: api.reserve, generate: api.generate, landed: notLanded }
+      ...photoCalls({ reserveName: api.reserve, generate: api.generate, landed: notLanded })
     })
-    const { post } = await loaded()
+    const { useGameStore, post } = await loaded()
     const { written, prepared } = heldPost()
-    post.holdPostPhoto('c1', written, prepared, () => {})
+    useGameStore.getState().appendFeedPost('c1', post.holdPostPhoto('c1', written, prepared, () => {}))
 
     // `submitAction` calls this on every turn of a scene, not only the first.
     post.startHeldPostPhoto()
@@ -174,7 +196,7 @@ describe('the held render', () => {
     expect(api.generate).toHaveBeenCalledTimes(1)
   })
 
-  it('draws every held post, one after the other, and lets each out as it lands', async () => {
+  it('draws only the scene post until the player acts, then draws the opening posts in order', async () => {
     // Each render waits for the test to finish it, so the order can be watched.
     const finish: Array<() => void> = []
     const generate = vi.fn<GeneratePhoto>(
@@ -185,41 +207,51 @@ describe('the held render', () => {
     )
     stubApi({
       jobs: { onProgress: () => () => {} },
-      photo: { reserveName: vi.fn<ReserveName>(), generate, landed: notLanded },
+      ...photoCalls({ reserveName: vi.fn<ReserveName>(), generate, landed: notLanded }),
       saves
     })
-    const { post, photoOf } = await loaded()
-    const one = heldPost('p1')
-    const two = heldPost('p2')
-    post.holdPostPhoto('c1', one.written, one.prepared, () => {})
-    post.holdPostPhoto('c1', two.written, two.prepared, () => {})
+    const { useGameStore, post, photoOf } = await loaded()
+    const { playerActs } = await import('../src/renderer/mods/hooks')
+    for (const id of ['p1', 'p2', 'scene']) {
+      const { written, prepared } = heldPost(id)
+      useGameStore.getState().appendFeedPost('c1', post.holdPostPhoto('c1', written, prepared, () => {}))
+    }
 
-    post.startHeldPostPhoto()
+    post.startHeldPostPhoto('scene')
     await vi.waitFor(() => expect(generate).toHaveBeenCalledTimes(1))
-    // The second waits for the first: never two renders at once.
-    expect(generate.mock.calls[0]?.[4]).toBe('gwen_p1.png')
+    expect(generate.mock.calls[0]?.[4]).toBe('gwen_scene.png')
     finish[0]?.()
+    await vi.waitFor(() => expect(photoOf('scene')?.outAt).toEqual(expect.any(Number)))
+    expect(generate).toHaveBeenCalledTimes(1)
+    expect(photoOf('p1')?.held).toBe(true)
+    expect(photoOf('p2')?.held).toBe(true)
+
+    playerActs()
     await vi.waitFor(() => expect(generate).toHaveBeenCalledTimes(2))
-    expect(generate.mock.calls[1]?.[4]).toBe('gwen_p2.png')
+    expect(generate.mock.calls[1]?.[4]).toBe('gwen_p1.png')
+    finish[1]?.()
+    await vi.waitFor(() => expect(generate).toHaveBeenCalledTimes(3))
+    expect(generate.mock.calls[2]?.[4]).toBe('gwen_p2.png')
     expect(photoOf('p1')).toEqual({
       tier: 'everyday',
       scene: 'on the grass',
       file: 'gwen_p1.png',
       outAt: expect.any(Number)
     })
-    finish[1]?.()
+    finish[2]?.()
     await vi.waitFor(() => expect(photoOf('p2')?.held).toBeUndefined())
+    expect(generate).toHaveBeenCalledTimes(3)
   })
 
   it('keeps a post held over a reload or into the next slot, and draws it then', async () => {
     const api = pendingRender()
     stubApi({
       jobs: { onProgress: () => () => {} },
-      photo: { reserveName: api.reserve, generate: api.generate, landed: notLanded }
+      ...photoCalls({ reserveName: api.reserve, generate: api.generate, landed: notLanded })
     })
     const first = await loaded()
     const { written, prepared } = heldPost()
-    first.post.holdPostPhoto('c1', written, prepared, () => {})
+    first.useGameStore.getState().appendFeedPost('c1', first.post.holdPostPhoto('c1', written, prepared, () => {}))
     const charInfo = first.useGameStore.getState().charInfo
 
     // A reload: every module fresh, the save's feed all that is left.
@@ -235,16 +267,16 @@ describe('the held render', () => {
     const api = pendingRender()
     stubApi({
       jobs: { onProgress: () => () => {} },
-      photo: {
+      ...photoCalls({
         reserveName: api.reserve,
         generate: api.generate,
         landed: vi.fn<Landed>(async () => ({ ok: true, data: true }))
-      },
+      }),
       saves
     })
-    const { post, photoOf } = await loaded()
+    const { useGameStore, post, photoOf } = await loaded()
     const { written, prepared } = heldPost()
-    post.holdPostPhoto('c1', written, prepared, () => {})
+    useGameStore.getState().appendFeedPost('c1', post.holdPostPhoto('c1', written, prepared, () => {}))
     post.startHeldPostPhoto()
     await vi.waitFor(() => expect(photoOf()?.held).toBeUndefined())
     expect(api.generate).not.toHaveBeenCalled()
@@ -254,7 +286,7 @@ describe('the held render', () => {
     const api = pendingRender()
     stubApi({
       jobs: { onProgress: () => () => {} },
-      photo: { reserveName: api.reserve, generate: api.generate, landed: notLanded }
+      ...photoCalls({ reserveName: api.reserve, generate: api.generate, landed: notLanded })
     })
     const { post } = await loaded()
     post.startHeldPostPhoto()
@@ -268,11 +300,11 @@ describe('photos switched off', () => {
     const api = pendingRender()
     stubApi({
       jobs: { onProgress: () => () => {} },
-      photo: { reserveName: api.reserve, generate: api.generate, landed: notLanded }
+      ...photoCalls({ reserveName: api.reserve, generate: api.generate, landed: notLanded })
     })
-    const { post, photoOf } = await loaded()
+    const { useGameStore, post, photoOf } = await loaded()
     const { written, prepared } = heldPost()
-    post.holdPostPhoto('c1', written, prepared, () => {})
+    useGameStore.getState().appendFeedPost('c1', post.holdPostPhoto('c1', written, prepared, () => {}))
 
     await photosSwitched(false)
     post.startHeldPostPhoto()
@@ -289,12 +321,12 @@ describe('photos switched off', () => {
     const api = pendingRender()
     stubApi({
       jobs: { onProgress: () => () => {} },
-      photo: { reserveName: api.reserve, generate: api.generate, landed: notLanded }
+      ...photoCalls({ reserveName: api.reserve, generate: api.generate, landed: notLanded })
     })
     const { useGameStore, post, photoOf } = await loaded()
     useGameStore.getState().appendFeedPost('c1', {
       ...heldPost().written,
-      photo: { tier: 'everyday', scene: 'on the grass', file: 'gwen_p1.png', failed: true }
+      ...{ photo: { tier: 'everyday', scene: 'on the grass', file: 'gwen_p1.png', failed: true } }
     })
     await photosSwitched(false)
     post.rerollPostPhoto('c1', 'p1')
@@ -312,12 +344,12 @@ describe('a picture that does not come', () => {
     }))
     stubApi({
       jobs: { onProgress: () => () => {} },
-      photo: { reserveName: vi.fn<ReserveName>(), generate, landed: notLanded },
+      ...photoCalls({ reserveName: vi.fn<ReserveName>(), generate, landed: notLanded }),
       saves
     })
-    const { post, photoOf } = await loaded()
+    const { useGameStore, post, photoOf } = await loaded()
     const { written, prepared } = heldPost()
-    post.holdPostPhoto('c1', written, prepared, () => {})
+    useGameStore.getState().appendFeedPost('c1', post.holdPostPhoto('c1', written, prepared, () => {}))
     post.startHeldPostPhoto()
     await vi.waitFor(() => expect(photoOf()?.failed).toBe(true))
     expect(photoOf()?.held).toBeUndefined()
@@ -337,12 +369,12 @@ describe('a picture that does not come', () => {
       )
       stubApi({
         jobs: { onProgress: () => () => {} },
-        photo: { reserveName: vi.fn<ReserveName>(), generate, landed: notLanded },
+        ...photoCalls({ reserveName: vi.fn<ReserveName>(), generate, landed: notLanded }),
         saves
       })
-      const { post, photoOf } = await loaded()
+      const { useGameStore, post, photoOf } = await loaded()
       const { written, prepared } = heldPost()
-      post.holdPostPhoto('c1', written, prepared, () => {})
+      useGameStore.getState().appendFeedPost('c1', post.holdPostPhoto('c1', written, prepared, () => {}))
       post.startHeldPostPhoto()
       await vi.waitFor(() => expect(generate).toHaveBeenCalledTimes(1))
 
@@ -350,10 +382,12 @@ describe('a picture that does not come', () => {
       expect(photoOf()?.held).toBe(true)
       await vi.advanceTimersByTimeAsync(2000)
       expect(photoOf()?.failed).toBe(true)
+      const outAt = photoOf()?.outAt
+      expect(outAt).toBeTypeOf('number')
 
       finish?.()
       await vi.waitFor(() => expect(photoOf()?.failed).toBeUndefined())
-      expect(photoOf()).toEqual({ tier: 'everyday', scene: 'on the grass', file: 'gwen_p1.png' })
+      expect(photoOf()).toEqual({ tier: 'everyday', scene: 'on the grass', file: 'gwen_p1.png', outAt })
     } finally {
       vi.useRealTimers()
     }
@@ -368,12 +402,12 @@ describe('a picture that does not come', () => {
     )
     stubApi({
       jobs: { onProgress: () => () => {} },
-      photo: { reserveName: vi.fn<ReserveName>(), generate, landed: notLanded },
+      ...photoCalls({ reserveName: vi.fn<ReserveName>(), generate, landed: notLanded }),
       saves
     })
-    const { post, photoOf } = await loaded()
+    const { useGameStore, post, photoOf } = await loaded()
     const { written, prepared } = heldPost()
-    post.holdPostPhoto('c1', written, prepared, () => {})
+    useGameStore.getState().appendFeedPost('c1', post.holdPostPhoto('c1', written, prepared, () => {}))
     post.startHeldPostPhoto()
     await vi.waitFor(() => expect(photoOf()?.failed).toBe(true))
 
@@ -390,7 +424,7 @@ describe('a picture that does not come', () => {
 
 describe('a picture on a text that does not come', () => {
   /** A thread with one text from her, carrying a picture in whatever state the test gives it. */
-  async function thread(photo: Record<string, unknown>): Promise<{
+  async function thread(photo?: Record<string, unknown>): Promise<{
     turn: typeof import('../src/renderer/stores/photoTurn')
     photoOf: () => Record<string, unknown> | undefined
   }> {
@@ -398,7 +432,7 @@ describe('a picture on a text that does not come', () => {
     const turn = await import('../src/renderer/stores/photoTurn')
     await photosSwitched(true)
     useGameStore.setState({
-      playthroughId: '1',
+      playthroughId: '1', chars: ['c1'],
       characters: { c1: { charId: 'c1', firstName: 'Gwen' } } as never,
       bunnyboard: {
         ...useGameStore.getState().bunnyboard,
@@ -413,7 +447,7 @@ describe('a picture on a text that does not come', () => {
       } as never
     })
     const photoOf = (): Record<string, unknown> | undefined =>
-      useGameStore.getState().bunnyboard.conversations.c1?.messages[0]?.photo as unknown as
+      savedPhoto(useGameStore.getState().bunnyboard.conversations.c1?.messages[0] ?? {}) as unknown as
         | Record<string, unknown>
         | undefined
     return { turn, photoOf }
@@ -426,11 +460,47 @@ describe('a picture on a text that does not come', () => {
     failed: true
   }
 
+  it.each(['aftermath', 'reply', 'reach-out'])('keeps opening posts held during a DM photo (%s)', async kind => {
+    const generate = vi.fn<GeneratePhoto>(async () => ({ ok: true, data: 'done' }))
+    stubApi({
+      jobs: { onProgress: () => () => {} },
+      ...photoCalls({ reserveName: async () => ({ ok: true, data: 'dm.png' }), generate, landed: notLanded }),
+      saves
+    })
+    const { useGameStore, post, photoOf: opening } = await loaded()
+    const { turn, photoOf } = await thread(kind === 'aftermath' ? {
+      tier: 'everyday', scene: 'on the grass', file: 'dm.png', pending: true,
+      sceneShot: { engine: 'anima', framing: 'her', people: [{ key: 'c1', description: 'She smiles.' }] }
+    } : undefined)
+    useGameStore.setState({
+      bunnybotThrough: 99,
+      charInfo: { c1: { flags: { gaveContactInfo: true }, memories: [] } } as never
+    })
+    const game = useGameStore.getState()
+    for (const id of ['p1', 'p2']) {
+      const { written, prepared } = heldPost(id)
+      game.appendFeedPost('c1', post.holdPostPhoto('c1', written, prepared, () => {}))
+    }
+
+    const { afterDmReply, afterReachOut } = await import('../src/renderer/mods/hooks')
+    const contact = { charId: 'c1', character: game.characters.c1 }
+    const reply = { messages: ['look'], sendPhoto: true, photoPrompt: 'me at the library' }
+    if (kind === 'aftermath') turn.drawMessagePhoto('c1', 'm1')
+    else if (kind === 'reach-out') afterReachOut({ ...contact, reply })
+    else afterDmReply({ ...contact, reply })
+    await vi.waitFor(() => expect(photoOf()).toMatchObject({ file: 'dm.png' }))
+    await turn.messagePhotoRender('1', 'm1')
+    expect(photoOf()?.pending).toBeUndefined()
+    expect(generate.mock.calls.map(call => call[4])).toEqual(['dm.png'])
+    expect(opening('p1')?.held).toBe(true)
+    expect(opening('p2')?.held).toBe(true)
+  })
+
   it('draws it again on a reroll, under the same name, and fills the bubble in', async () => {
     const generate = vi.fn<GeneratePhoto>(async () => ({ ok: true, data: 'done' }))
     stubApi({
       jobs: { onProgress: () => () => {} },
-      photo: { reserveName: vi.fn<ReserveName>(), generate, landed: notLanded },
+      ...photoCalls({ reserveName: vi.fn<ReserveName>(), generate, landed: notLanded }),
       saves
     })
     const { turn, photoOf } = await thread(failed)
@@ -453,7 +523,7 @@ describe('a picture on a text that does not come', () => {
     }))
     stubApi({
       jobs: { onProgress: () => () => {} },
-      photo: { reserveName: vi.fn<ReserveName>(), generate, landed: notLanded },
+      ...photoCalls({ reserveName: vi.fn<ReserveName>(), generate, landed: notLanded }),
       saves
     })
     const { turn, photoOf } = await thread(failed)
@@ -474,7 +544,7 @@ describe('a picture on a text that does not come', () => {
       )
       stubApi({
         jobs: { onProgress: () => () => {} },
-        photo: { reserveName: vi.fn<ReserveName>(), generate, landed: notLanded },
+        ...photoCalls({ reserveName: vi.fn<ReserveName>(), generate, landed: notLanded }),
         saves
       })
       const { turn, photoOf } = await thread(failed)
@@ -503,11 +573,11 @@ describe("BunnyBot's photo tip", () => {
     const api = pendingRender()
     stubApi({
       jobs: { onProgress: () => () => {} },
-      photo: {
+      ...photoCalls({
         reserveName: vi.fn<ReserveName>(async () => ({ ok: true, data: 'gwen_chat_001.png' })),
         generate: api.generate,
         landed: notLanded
-      },
+      }),
       saves
     })
     const { useGameStore } = await import('../src/renderer/stores/gameStore')
@@ -517,7 +587,7 @@ describe("BunnyBot's photo tip", () => {
     const gwen = { charId: 'c1', firstName: 'Gwen' } as never
     useGameStore.setState({
       bunnybotThrough: 99,
-      playthroughId: '1',
+      playthroughId: '1', chars: ['c1'],
       characters: { c1: gwen },
       charInfo: { c1: { flags: { gaveContactInfo: true }, memories: [] } } as never,
       bunnyboard: {
@@ -575,6 +645,7 @@ describe("BunnyBot's feed photo tip", () => {
       )
 
     useGameStore.setState({
+      playthroughId: '1', chars: ['c1', 'c2'],
       characters: { c1: { firstName: 'Mini' }, c2: { firstName: 'April' } } as never,
       bunnybotThrough: 0
     })
@@ -592,6 +663,20 @@ describe("BunnyBot's feed photo tip", () => {
 })
 
 describe('what the crowd said', () => {
+  it('files a post without the named replies written before Bunnyfeeds was switched off', async () => {
+    stubApi({ jobs: { onProgress: () => () => {} } })
+    const { useGameStore } = await loaded()
+    const { fileLatePost } = await import('../src/renderer/stores/loop/feed')
+    const { ownsPostComments } = await import('@vx/modkit/renderer')
+    expect(ownsPostComments('photo-feature')).toBe(true)
+    useGameStore.setState({ charKeyToId: { gwen: 'c1' } })
+    const reply = { char: 'gwen', text: 'hi', comments: [{ from: 'amy', text: 'hey' }] }
+    await fileLatePost(reply)
+    const posts = useGameStore.getState().charInfo.c1.feed
+    expect(posts).toMatchObject([{ text: 'hi' }])
+    expect(posts?.[0].comments ?? []).toEqual([])
+  })
+
   it('keeps nothing where the model wrote nothing, whatever the roll', async () => {
     stubApi({ jobs: { onProgress: () => () => {} } })
     const { useGameStore } = await import('../src/renderer/stores/gameStore')
@@ -647,7 +732,7 @@ describe('a character body in Photo’s record slice', () => {
     const value = field.read(old)
     const saved = JSON.parse(JSON.stringify({ ...old, ...hooks.editorWrites(old, () => value) }))
     expect(saved).not.toHaveProperty('body')
-    expect(saved.ex['photo-feature']).toEqual({ v: '1.7.1', data: { build: 'petite' } })
+    expect(saved.ex['photo-feature']).toEqual({ v: photoMod.version, data: { build: 'petite' } })
     expect(saved.ex.other).toEqual(old.ex.other)
     expect(bodyOf(saved)).toEqual({ build: 'petite' })
     expect(old).toEqual(before)
@@ -672,7 +757,7 @@ describe('a character body in Photo’s record slice', () => {
     )))
     expect(written).not.toHaveProperty('body')
     expect(written.ex['photo-feature']).toMatchObject({
-      v: '1.7.1', data: { build: 'toned', breasts: 'large_breasts' }
+      v: photoMod.version, data: { build: 'toned', breasts: 'large_breasts' }
     })
   })
 })

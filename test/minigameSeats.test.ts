@@ -1,9 +1,17 @@
-import { describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
+
+// The kit's renderer entry loads the game's stores; these tests take each name from its own module.
+vi.mock('@vx/modkit/renderer', async () => (await import('./fixtures/miniGamesKit')).miniGamesKit())
+vi.mock('../src/renderer/stores/gameLoop', () => ({ submitAction: vi.fn(), takeTurnFromReply: vi.fn(() => false) }))
 import { groupsFor, listed, type MiniGameDef } from '../src/shared/minigames'
 import type { Character, StructuredRequest } from '../src/shared/types'
 import { agreedOf, withOffer } from '../src/renderer/minigames/offer'
 import { answerOf, withProposal, type Asked } from '../src/renderer/minigames/proposal'
 import DARTS from '../src/shared/minigameEntries/darts'
+import { miniGamesReady } from './fixtures/miniGamesKit'
+
+// Waits for the modules the kit mock loads late, which would otherwise outlive these tests.
+beforeAll(miniGamesReady)
 
 function game(min: number, max: number): MiniGameDef {
   return {
@@ -22,8 +30,8 @@ const girl = (charId: string, firstName: string): Character =>
   ({ charId, firstName, lastName: 'Seo' }) as Character
 const CAST = [girl('a', 'Ana'), girl('b', 'Bea'), girl('c', 'Cy')]
 const ASKED: Asked[] = [
-  { charId: 'a', key: 'ana_seo', name: 'Ana' },
-  { charId: 'b', key: 'bea_seo', name: 'Bea' }
+  { charId: 'a', key: 'ana_seo', name: 'Ana', gender: 'female' },
+  { charId: 'b', key: 'bea_seo', name: 'Bea', gender: 'female' }
 ]
 const REQUEST: StructuredRequest = {
   system: '',
@@ -167,7 +175,7 @@ describe('a game as the player has it set', () => {
     expect(defaultOptions(tuned(base, { options: { hands: 9 } }))).toEqual({ hands: 3 })
     expect(suggestRate(tuned(base, { suggest: 'never' }), 'bar', false)).toBe('never')
     expect(suggestRate(tuned(base, {}), 'bar', false)).toBe('often')
-    expect(playersWords(base)).toBe('alone, or with up to 3 girls')
-    expect(playersWords(game(1, 1))).toBe('with one girl')
+    expect(playersWords(base)).toBe('alone, or with up to 3 others')
+    expect(playersWords(game(1, 1))).toBe('with one other')
   })
 })

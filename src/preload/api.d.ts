@@ -8,13 +8,13 @@ import type {
   CustomBackgroundDraft,
   CustomBackgroundListing
 } from '@shared/customBackgrounds'
-import type { FeedThreadsResponse } from '@shared/bunnyfeeds'
 import type { PromptEdit } from '@shared/imagePrompt'
 import type { ModSwitches } from '@shared/mods'
 import type { StudioBackupFile } from '@shared/presets/studioBackup'
 import type { StudioPrompts } from '@shared/presets/studioPrompts'
 import type { Preset, PresetImport, PresetListing } from '@shared/presets/types'
 import type { SoundtracksApi } from '@shared/soundtracks'
+import type { InstalledModInfo, MigrationOffer, ModUpdateStatus, ModInstallPlan, ModInstallProgress, ModPlan, ModPlanRequest, ModSourceResult, PendingModChanges, PendingModDetails } from '@shared/modInstall'
 import type { ModSessionTable, ModStatus } from '@shared/modSession'
 import type { LorebookRecord, WorldInfoFile, WorldInfoImport } from '@shared/lorebookRecord'
 import type { OccasionsFile, OccasionsImport } from '@shared/occasionsFile'
@@ -24,6 +24,7 @@ import type {
   PhotoModelChoice,
   PhotoRequest
 } from '@shared/photos'
+import type { ProfileSource, ProfileSourceWrite } from '@shared/profilePicture'
 import type { SlotReplay } from '@shared/replays'
 import type { RoomVariant } from '@shared/room'
 import type { SavedScene, SavedSceneSummary } from '@shared/sceneCreator'
@@ -31,6 +32,7 @@ import type { ExportKind } from '@shared/sillyTavern'
 import type {
   Character,
   CharacterBrief,
+  CharacterImport,
   ComfyStatus,
   CreatedEnrollment,
   CustomCgSlot,
@@ -40,8 +42,9 @@ import type {
   EndingPostsResponse,
   Enrollment,
   EnrollmentDraft,
+  Gender,
   GrabBags,
-  HandFixResult,
+  RegionFixResult,
   GameSave,
   InstallProgress,
   InstallResult,
@@ -186,6 +189,32 @@ export interface VenusUniversityApi {
     devFolders: () => Promise<Result<string[]>>
     /** A developer folder changed on disk: its `renderer.js` or assets (a reload shows it), or its `main.js` (a restart does). */
     onDevChanged: (listener: (change: { id: string; kind: 'renderer' | 'main' }) => void) => () => void
+    pending: () => Promise<Result<PendingModDetails>>
+    undoAll: () => Promise<Result<PendingModChanges>>
+    /** Undo all, for a `pending.json` this game cannot read. */
+    discardPending: () => Promise<Result<PendingModChanges>>
+    goBack: (id: string, version: string) => Promise<Result<PendingModChanges>>
+    installed: () => Promise<Result<InstalledModInfo[]>>
+    /** Asks the player in a main-process dialog; false when they cancel. True too when the list already holds it. */
+    addSource: (address: string) => Promise<Result<boolean>>
+    removeSource: (address: string) => Promise<Result<void>>
+    /** Turning on asks the player in a main-process dialog; false when they cancel. */
+    setAllowUnreviewedMain: (on: boolean) => Promise<Result<boolean>>
+    image: (source: string, url: string) => Promise<Result<string>>
+    updateStatus: () => Promise<Result<ModUpdateStatus>>
+    onUpdatesChanged: (listener: (status: ModUpdateStatus) => void) => () => void
+    sources: () => Promise<Result<ModSourceResult[]>>
+    plan: (request: ModPlanRequest) => Promise<Result<ModPlan>>
+    install: (plan: ModInstallPlan) => Promise<Result<PendingModChanges>>
+    remove: (id: string, orphaned?: readonly string[]) => Promise<Result<PendingModChanges>>
+    undoPending: (id: string) => Promise<Result<PendingModChanges>>
+    onInstallProgress: (listener: (progress: ModInstallProgress) => void) => () => void
+    /** The offer to bring across the mods this build no longer has; `null` where there is none to make. */
+    migration: () => Promise<Result<MigrationOffer | null>>
+    /** Records mods as shown with the offer, or as left out of it for good. */
+    migrationAnswer: (kind: 'offered' | 'dismissed', ids: string[]) => Promise<Result<void>>
+    /** Confirms the normal renderer mod boot completed so main can schedule old-release cleanup. */
+    booted: () => Promise<Result<void>>
     /** Starts the app again, for a `main.js` that changed. */
     restart: () => Promise<Result<void>>
   }
@@ -211,8 +240,6 @@ export interface VenusUniversityApi {
     generateProfiles: <T>(request: StructuredRequest, group: string) => Promise<Result<T>>
     /** Generates the save's own calendar occasions once, at New Game. */
     generateOccasions: <T>(request: StructuredRequest, group: string) => Promise<Result<T>>
-    /** Generates the roster's secrets once, at the start of every semester. */
-    generateSecrets: <T>(request: StructuredRequest, group: string) => Promise<Result<T>>
     /** Generates one exam's multiple-choice questions. Never streams. */
     generateQuiz: <T>(request: StructuredRequest) => Promise<Result<T>>
     /**
@@ -267,11 +294,6 @@ export interface VenusUniversityApi {
       request: StructuredRequest,
       group: string
     ) => Promise<Result<EndingPostsResponse>>
-    /** Sends Bunnyfeeds' thread prompt. Never streams. */
-    completeFeedThreads: (
-      request: StructuredRequest,
-      group: string
-    ) => Promise<Result<FeedThreadsResponse>>
     /** Sends a Bunnyboard texting turn; `group` enables cancellation. */
     completeTexting: (
       request: StructuredRequest,
@@ -293,12 +315,14 @@ export interface VenusUniversityApi {
   chars: {
     list: () => Promise<Result<Character[]>>
     /**
-     * Creates the folder and the pre-LLM record. The brief rides on the record and the
-     * reference picture beside it, so a write cut short can be rerun from her folder alone.
+     * Creates the folder and the pre-LLM record, of the gender it is given. The brief rides on
+     * the record and the reference picture beside it, so a write cut short can be rerun from her
+     * folder alone.
      */
     create: (
       firstName: string,
       lastName: string,
+      gender: Gender,
       brief?: CharacterBrief,
       reference?: ReferenceImage
     ) => Promise<Result<Character>>
@@ -333,9 +357,9 @@ export interface VenusUniversityApi {
      */
     deleteSet: (charId: string, slot: CustomOutfitSlot | CustomCgSlot) => Promise<Result<void>>
     /**
-     * The bytes of one wardrobe image — a sprite by emotion, or `'fix'` for the set's saved
-     * transparency-repair layer — or `null` if it is not on disk. The hand repair keeps
-     * no layer, so there is none of its to ask for.
+     * The bytes of one wardrobe image — a sprite by emotion, `'fix'` for the set's saved
+     * transparency-repair layer, or `'base'` for its base frame — or `null` if it is not on
+     * disk. The hand repair keeps no layer, so there is none of its to ask for.
      */
     readWardrobeImage: (
       charId: string,
@@ -355,14 +379,17 @@ export interface VenusUniversityApi {
     /**
      * Writes one wardrobe's repaired sprites over the set, plus the paint layer they were
      * repaired with, kept as the file `kind` names. `paintLayer` is `null` where the repair
-     * keeps none — the hand fix — and the write then *removes* that file instead.
+     * keeps none — the hand fix — and the write then *removes* that file instead. `base`, where
+     * given, is written over the set's base frame in the same write: the erase's, so a single
+     * re-roll keeps it.
      */
     applyWardrobeFix: (
       charId: string,
       target: WardrobeTarget,
       images: WardrobeFixImage[],
       paintLayer: string | null,
-      kind: WardrobeLayer
+      kind: WardrobeLayer,
+      base?: string
     ) => Promise<Result<void>>
     /**
      * Removes one repair's kept paint layer, if it is there: what Fix fingers runs as it
@@ -393,10 +420,11 @@ export interface VenusUniversityApi {
      */
     export: (charId: string) => Promise<Result<string | null>>
     /**
-     * Picks a character zip through a native open dialog and adopts it under a
-     * fresh charId. `null` means the dialog was dismissed.
+     * Picks a character zip, or a pack of them, through a native open dialog and adopts each
+     * character under a fresh charId; a pack's refused members come back as one error beside
+     * the ones adopted. `null` means the dialog was dismissed.
      */
-    import: () => Promise<Result<Character | null>>
+    import: () => Promise<Result<CharacterImport | null>>
     /** Copies one character's folder under a fresh charId, staging excluded and name kept. */
     duplicate: (charId: string) => Promise<Result<Character>>
     /**
@@ -517,11 +545,17 @@ export interface VenusUniversityApi {
      * when the player cancels.
      */
     exportEndingArt: (playthroughId: string, semesterId?: string) => Promise<Result<string | null>>
-    /** The reader's own picture kept beside the playthrough, or `null` where there is none. */
+    /** The crop of the reader's picture kept beside the playthrough, or `null` where there is none. */
     readProfilePicture: (playthroughId: string) => Promise<Result<Uint8Array<ArrayBuffer> | null>>
-    /** Keeps the reader's picture, a PNG as base64, beside the playthrough. */
-    writeProfilePicture: (playthroughId: string, png: string) => Promise<Result<void>>
-    /** Removes the reader's picture; already gone is success. */
+    /** The full picture the crop was cut from and its frame, or `null` where none was kept. */
+    readProfileSource: (playthroughId: string) => Promise<Result<ProfileSource | null>>
+    /** Keeps the crop, a PNG as base64, beside the playthrough, with the frame and any new full picture. */
+    writeProfilePicture: (
+      playthroughId: string,
+      png: string,
+      source: ProfileSourceWrite
+    ) => Promise<Result<void>>
+    /** Removes the crop, the full picture and its frame; already gone is success. */
     deleteProfilePicture: (playthroughId: string) => Promise<Result<void>>
   }
   photos: {
@@ -654,15 +688,33 @@ export interface VenusUniversityApi {
     ) => Promise<Result<string>>
     /**
      * Redraws the hand the player painted on; `paintLayer` is a base64 PNG with no `data:`
-     * prefix. Answers with the pixels, not a path — nothing is written to disk until the player
-     * accepts it — queued under `hands:{target}` so `jobs:cancelKeys` can stop it alone.
+     * prefix and `denoise` the hand detailer's, inside `DETAILER_DENOISE`. Answers with the
+     * pixels, not a path — nothing is written to disk until the player accepts it — queued under
+     * `hands:{target}` so `jobs:cancelKeys` can stop it alone.
      */
     fixHands: (
       character: Character,
       target: WardrobeTarget,
       paintLayer: string,
+      denoise: number,
       seed: number
-    ) => Promise<Result<HandFixResult>>
+    ) => Promise<Result<RegionFixResult>>
+    /**
+     * Redraws what the player painted or marked over a wardrobe's neutral sprite. `source` is
+     * that sprite flattened on white, `paintLayer` the strokes and `mask` everything painted or
+     * marked, each a base64 PNG with no `data:` prefix; `denoise` is the detailer's, inside
+     * `DETAILER_DENOISE`. Answers with pixels as `fixHands` does, queued under
+     * `repaint:{target}`.
+     */
+    repaint: (
+      character: Character,
+      target: WardrobeTarget,
+      source: string,
+      paintLayer: string,
+      mask: string,
+      denoise: number,
+      seed: number
+    ) => Promise<Result<RegionFixResult>>
   }
   jobs: {
     cancelGroup: (group: string) => Promise<Result<void>>

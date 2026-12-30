@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import { modById, MODS } from '@shared/mods'
-import { isRunning, sessionRow, type ModSessionEntry, type ModSessionTable, type ModStatus } from '@shared/modSession'
+import { isBuiltInRow, isRunning, sessionRow, type ModSessionEntry, type ModSessionTable, type ModStatus } from '@shared/modSession'
 import type { PlaythroughRecord } from '@shared/types'
 import { startTable } from '../installedMods'
 
@@ -63,7 +63,8 @@ interface ModSessionState {
   gameEntered: (
     record: Pick<PlaythroughRecord, 'mods' | 'modVersions'>,
     playthroughId: string,
-    seen: readonly string[]
+    seen: readonly string[],
+    acknowledgedMissingMods?: readonly string[]
   ) => void
   dismissNotice: () => void
   setDevChange: (change: DevChange | null) => void
@@ -96,9 +97,9 @@ export const useModSessionStore = create<ModSessionState>((set, get) => ({
 
   running: (id) => {
     const { table, shiftStart } = get()
-    if (!sessionRow(table, id)) return true
-    const builtIn = table.mods.some((mod) => mod.id === id && mod.manifest === null && mod.folder === '')
-    return isRunning(table, id) && (!shiftStart || builtIn)
+    const row = sessionRow(table, id)
+    if (!row) return true
+    return isRunning(table, id) && (!shiftStart || isBuiltInRow(row))
   },
 
   markFailed: (id, status, message) => {
@@ -128,11 +129,13 @@ export const useModSessionStore = create<ModSessionState>((set, get) => ({
     void window.api.mods.noticesSeen(Object.fromEntries(silent.map((mod) => [mod.id, noticeKeyOf(mod)])))
   },
 
-  gameEntered: (record, playthroughId, seen) => {
+  gameEntered: (record, playthroughId, seen, acknowledgedMissingMods = []) => {
     const { table, running, notice, unversionedTold } = get()
-    const missing = table.mods.filter(
-      (mod) => record.mods?.includes(mod.id) && modById(mod.id, MODS)?.scope === 'playthrough' && !running(mod.id)
-    )
+    const missing = [...new Set(record.mods)].flatMap((id) => {
+      if (acknowledgedMissingMods.includes(id) || modById(id, MODS)?.scope !== 'playthrough' || running(id)) return []
+      const row = sessionRow(table, id)
+      return row ? [row] : []
+    })
     // No map is a record from before the versions were kept (a new one holds an empty map where
     // no mod was on); a build with no mod has nothing to say of it. Said once a playthrough,
     // however often and in however many sessions the same game is entered.

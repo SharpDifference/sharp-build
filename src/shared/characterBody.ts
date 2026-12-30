@@ -1,4 +1,6 @@
 import type { PromptEdit, Character } from '@vx/modkit/shared'
+import { genderOf, genderedTags, type PhotoGender } from './photoGender'
+import { PHOTO_FEATURE_ID } from './photoSwitches'
 
 /**
  * Her body, as five picks from fixed pools.
@@ -18,20 +20,20 @@ export interface CharacterBody {
   breasts?: string
   hipsThighs?: string
   buttocks?: string
+  penis?: string
   pubicHair?: string
 }
 
 /** Her stored body, with the old top-level field as a fallback. */
 export function bodyOf(character: Character): CharacterBody | undefined {
   // Shared and main read the slice directly; recordField belongs to the window's kit.
-  const stored = character.ex?.['photo-feature']?.data
-  return stored === undefined
-    ? (character as Character & { body?: CharacterBody }).body
-    : (stored as CharacterBody)
+  const stored = character.ex?.[PHOTO_FEATURE_ID]?.data
+  const raw = stored === undefined ? (character as Character & { body?: CharacterBody }).body : stored
+  return raw == null ? undefined : cleanBody(raw, genderOf(character)) ?? {}
 }
 
 /** Every field, in the order they are settled: each is checked against the ones before it. */
-export const BODY_FIELDS = ['build', 'breasts', 'hipsThighs', 'buttocks', 'pubicHair'] as const
+export const BODY_FIELDS = ['build', 'breasts', 'hipsThighs', 'buttocks', 'penis', 'pubicHair'] as const
 
 export type BodyField = (typeof BODY_FIELDS)[number]
 
@@ -73,6 +75,8 @@ const FULL_ASS = '(huge_ass:0.6)'
 const BUTTOCKS_TAGS = ['flat_ass', '(flat_ass:0.6)', '(huge_ass:0.6)', 'huge_ass']
 
 /** None is hairless, as her nude sprite is drawn. `trimmed_` and `shaved_` have no posts. */
+const PENIS_TAGS = ['small_penis', 'large_penis', 'huge_penis']
+
 const PUBIC_TAGS = ['female_pubic_hair', 'sparse_pubic_hair', 'excessive_pubic_hair']
 
 export const BODY_POOLS: Readonly<Record<BodyField, readonly string[]>> = {
@@ -80,7 +84,41 @@ export const BODY_POOLS: Readonly<Record<BodyField, readonly string[]>> = {
   breasts: BREAST_TAGS,
   hipsThighs: HIPS_TAGS,
   buttocks: BUTTOCKS_TAGS,
+  penis: [],
   pubicHair: PUBIC_TAGS
+}
+
+/** His own choices. Empty pools are fields his body does not use. */
+export const MALE_BODY_POOLS: Readonly<Record<BodyField, readonly string[]>> = {
+  build: ['toned', 'muscular_male', 'tall_male'],
+  breasts: ['flat_chest', 'pectorals'],
+  hipsThighs: [],
+  buttocks: ['flat_ass', SMALL_ASS],
+  penis: PENIS_TAGS,
+  pubicHair: ['male_pubic_hair', 'sparse_pubic_hair', 'excessive_pubic_hair']
+}
+
+export function bodyPoolsFor(gender: PhotoGender) {
+  return gender === 'male' ? MALE_BODY_POOLS : BODY_POOLS
+}
+
+/** Old slices have no gender field; recognise male-only picks without rewriting female records. */
+function storedBodyGender(raw: Record<string, unknown>): PhotoGender {
+  return raw.gender === 'male' ||
+    BODY_FIELDS.some((field) => {
+      // A stray size field alone does not identify the character.
+      if (field === 'penis') return false
+      const value = raw[field]
+      const tags = Array.isArray(value) ? value : typeof value === 'string' ? value.split(',') : []
+      return tags.some(
+        (tag) =>
+          typeof tag === 'string' &&
+          MALE_BODY_POOLS[field].includes(tag.trim()) &&
+          !BODY_POOLS[field].includes(tag.trim())
+      )
+    })
+    ? 'male'
+    : 'female'
 }
 
 /**
@@ -111,8 +149,13 @@ const CONFLICTS: readonly {
 ]
 
 /** Whether `tag` may stand in `field` beside what the fields before it already hold. */
-export function allowedBeside(body: CharacterBody, field: BodyField, tag: string): boolean {
-  if (!BODY_POOLS[field].includes(tag)) return false
+export function allowedBeside(
+  body: CharacterBody,
+  field: BodyField,
+  tag: string,
+  gender: PhotoGender = 'female'
+): boolean {
+  if (!bodyPoolsFor(gender)[field].includes(tag)) return false
   return !CONFLICTS.some(
     (conflict) =>
       conflict.field !== field &&
@@ -126,7 +169,7 @@ export function allowedBeside(body: CharacterBody, field: BodyField, tag: string
  * first bodies were written as lists of free tags per region, and read through here they keep
  * whatever in them the pool knows.
  */
-function pooled(field: BodyField, written: unknown): string | undefined {
+function pooled(field: BodyField, written: unknown, gender: PhotoGender): string | undefined {
   const tags = Array.isArray(written)
     ? written
     : typeof written === 'string'
@@ -134,7 +177,7 @@ function pooled(field: BodyField, written: unknown): string | undefined {
       : []
   return tags
     .map((tag) => (typeof tag === 'string' ? tag.trim() : ''))
-    .find((tag) => BODY_POOLS[field].includes(tag))
+    .find((tag) => bodyPoolsFor(gender)[field].includes(tag))
 }
 
 /** Where each field was kept before it had a pool. Nipples and stomach have no field now. */
@@ -143,6 +186,7 @@ const LEGACY_FIELD: Readonly<Record<BodyField, string>> = {
   breasts: 'bust',
   hipsThighs: 'hipsThighs',
   buttocks: 'buttocks',
+  penis: 'penis',
   pubicHair: 'pubicHair'
 }
 
@@ -150,13 +194,14 @@ const LEGACY_FIELD: Readonly<Record<BodyField, string>> = {
  * A stored body as the pools allow it: every field one pooled tag or nothing, and a field that
  * contradicts one before it dropped. `undefined` for a body with nothing left in it.
  */
-export function cleanBody(raw: unknown): CharacterBody | undefined {
+export function cleanBody(raw: unknown, gender?: PhotoGender): CharacterBody | undefined {
   if (!raw || typeof raw !== 'object') return undefined
   const record = raw as Record<string, unknown>
   const body: CharacterBody = {}
+  gender ??= storedBodyGender(record)
   for (const field of BODY_FIELDS) {
-    const tag = pooled(field, record[field] ?? record[LEGACY_FIELD[field]])
-    if (tag && allowedBeside(body, field, tag)) body[field] = tag
+    const tag = pooled(field, record[field] ?? record[LEGACY_FIELD[field]], gender)
+    if (tag && allowedBeside(body, field, tag, gender)) body[field] = tag
   }
   return BODY_FIELDS.some((field) => body[field]) ? body : undefined
 }
@@ -174,8 +219,17 @@ const APPEARANCE_BREASTS: Readonly<Record<string, string>> = {
 /** Every chest tag an appearance might carry, which a body's own pick replaces. */
 const ANY_BREAST_TAG = /^(flat_chest|[a-z]+_breasts)$/
 
+export function isChestSizeTag(tag: string): boolean {
+  const plain = tag.replace(/^\((.*):[\d.]+\)$/, '$1').trim().toLowerCase().replace(/\s+/g, '_')
+  return plain === 'pectorals' || ANY_BREAST_TAG.test(plain)
+}
+
 /** Her chest as her appearance has it, in the pool: medium where it says nothing. */
-export function appearanceBreasts(baseAppearance: readonly string[]): string {
+export function appearanceBreasts(
+  baseAppearance: readonly string[],
+  gender: PhotoGender = 'female'
+): string {
+  if (gender === 'male') return baseAppearance.includes('pectorals') ? 'pectorals' : 'flat_chest'
   for (const tag of baseAppearance) {
     const mapped = APPEARANCE_BREASTS[tag]
     if (mapped) return mapped
@@ -200,6 +254,17 @@ const DRAW_WEIGHTS: Readonly<Partial<Record<BodyField, Readonly<Record<string, n
   // The in-between sizes more often than the ends.
   buttocks: { '': 4, [SMALL_ASS]: 2, [FULL_ASS]: 2, flat_ass: 1, huge_ass: 1 },
   pubicHair: { '': 3, female_pubic_hair: 3, sparse_pubic_hair: 1, excessive_pubic_hair: 1 }
+}
+
+const MALE_DRAW_WEIGHTS = {
+  buttocks: { '': 7, [SMALL_ASS]: 2, flat_ass: 1 },
+  penis: { '': 7, small_penis: 1, large_penis: 1.5, huge_penis: 0.5 },
+  pubicHair: { '': 3, male_pubic_hair: 3, sparse_pubic_hair: 1, excessive_pubic_hair: 1 }
+}
+
+export function drawnFieldsFor(gender: PhotoGender): BodyField[] {
+  const weights = gender === 'male' ? MALE_DRAW_WEIGHTS : DRAW_WEIGHTS
+  return BODY_FIELDS.filter((field) => Object.hasOwn(weights, field))
 }
 
 /** One weighted pick among what `allowed` lets through; `''` is none. */
@@ -227,18 +292,23 @@ export function drawBody(
   build: string | undefined,
   baseAppearance: readonly string[],
   rand: () => number = Math.random,
-  chosenBreasts?: string
+  chosenBreasts?: string,
+  gender: PhotoGender = 'female'
 ): CharacterBody {
   const body: CharacterBody = {}
-  if (build && allowedBeside(body, 'build', build)) body.build = build
+  if (build && allowedBeside(body, 'build', build, gender)) body.build = build
   // The chest picked by hand where there is one, else her appearance's, else medium: the first of
   // them her build allows.
-  const breasts = [chosenBreasts, appearanceBreasts(baseAppearance), 'medium_breasts'].find(
-    (tag): tag is string => tag !== undefined && allowedBeside(body, 'breasts', tag)
-  )
+  const breasts = [
+    chosenBreasts,
+    appearanceBreasts(baseAppearance, gender),
+    gender === 'male' ? 'flat_chest' : 'medium_breasts'
+  ].find((tag): tag is string => tag !== undefined && allowedBeside(body, 'breasts', tag, gender))
   if (breasts) body.breasts = breasts
-  for (const field of ['hipsThighs', 'buttocks', 'pubicHair'] as const) {
-    const tag = draw(DRAW_WEIGHTS[field] ?? {}, (one) => allowedBeside(body, field, one), rand)
+  const weightsByField: typeof DRAW_WEIGHTS = gender === 'male' ? MALE_DRAW_WEIGHTS : DRAW_WEIGHTS
+  for (const field of drawnFieldsFor(gender)) {
+    const weights = weightsByField[field] ?? {}
+    const tag = draw(weights, (one) => allowedBeside(body, field, one, gender), rand)
     if (tag) body[field] = tag
   }
   return body
@@ -266,11 +336,11 @@ export function gateBody(character: Character, on: boolean): Character {
   const ex = { ...character.ex }
   // This is only the character a prompt sees; the stored record is never changed.
   if (on) {
-    ex['photo-feature'] = {
-      v: character.ex?.['photo-feature']?.v ?? '0.0.0',
-      data: cleanBody(bodyOf(character)) ?? {}
+    ex[PHOTO_FEATURE_ID] = {
+      v: character.ex?.[PHOTO_FEATURE_ID]?.v ?? '0.0.0',
+      data: bodyOf(character) ?? {}
     }
-  } else delete ex['photo-feature']
+  } else delete ex[PHOTO_FEATURE_ID]
   return { ...rest, ex }
 }
 
@@ -287,10 +357,16 @@ export type BodyScope = 'sprite' | 'nude' | 'cg' | 'photo'
  * A photo adds its regions itself, by what is in shot (`photoBody`).
  */
 export function bodyAppearance(character: Character, scope: BodyScope): string[] {
+  const gender = genderOf(character)
   const body = bodyOf(character)
-  if (!body) return [...character.baseAppearance]
-  const kept = character.baseAppearance.filter((tag) => !ANY_BREAST_TAG.test(tag))
-  const breasts = body.breasts ?? appearanceBreasts(character.baseAppearance)
+  const appearance = genderedTags(character.baseAppearance, gender).filter((tag) => {
+    const plain = tag.replace(/^\((.*):[\d.]+\)$/, '$1')
+    return !PENIS_TAGS.includes(plain) &&
+      (gender !== 'male' || (!HIPS_TAGS.includes(plain) && plain !== 'huge_ass'))
+  })
+  if (!body) return appearance
+  const kept = appearance.filter((tag) => !ANY_BREAST_TAG.test(tag) && !BODY_ONLY_TAGS.has(tag))
+  const breasts = body.breasts ?? appearanceBreasts(appearance, gender)
   const tags = [breasts, weightedBuild(body.build, scope)]
   if (scope !== 'photo') tags.push(body.hipsThighs)
   if (scope === 'cg') tags.push(body.buttocks)
@@ -305,14 +381,18 @@ export function bodyAppearance(character: Character, scope: BodyScope): string[]
  */
 const PETITE_NEGATIVE_TAGS = ['loli', 'child', 'aged_down']
 
-/** Her own extra negatives: none, unless her frame is `petite`. */
+/** Keep the female-only chest and backside sizes out of a guy's photo. */
 export function bodyNegative(character: Character): string[] {
+  if (genderOf(character) === 'male') {
+    return [...BREAST_TAGS.filter((tag) => tag !== 'flat_chest'), 'huge_ass']
+  }
   return bodyOf(character)?.build === 'petite' ? [...PETITE_NEGATIVE_TAGS] : []
 }
 
 /** Every tag that is hers only while the switch is on: every pool but her chest's. */
 const BODY_ONLY_TAGS: ReadonlySet<string> = new Set([
   ...BUILD_TAGS,
+  ...Object.values(MALE_BODY_POOLS).flat(),
   ...BUILD_TAGS.map((tag) => weightedBuild(tag, 'sprite') as string),
   ...HIPS_TAGS,
   ...BUTTOCKS_TAGS,
@@ -333,7 +413,7 @@ const BODY_ONLY_TAGS: ReadonlySet<string> = new Set([
 export function withBodyTags(kept: PromptEdit, draft: PromptEdit, on: boolean): PromptEdit {
   if (kept === draft || kept.kind === 'expression' || draft.kind === 'expression') return kept
   const owned = (tag: string): boolean =>
-    BODY_ONLY_TAGS.has(tag) || (on && ANY_BREAST_TAG.test(tag))
+    BODY_ONLY_TAGS.has(tag) || (on && (ANY_BREAST_TAG.test(tag) || tag === 'pectorals'))
   const appearance = [
     ...kept.appearance.filter((tag) => !owned(tag)),
     ...draft.appearance.filter(owned)

@@ -31,6 +31,14 @@ workers appear at their workplace through the existing timetable and scene casti
 
 ## Code map and integration
 
+Catalogue definitions import the native `JobDef` and `LocationDef` types from
+`@vx/modkit/shared`; the imports are erased at runtime. Catalogue values, job gates,
+shift pay and location registration keep their existing behavior.
+
+The mod ownership list includes all eight venue backgrounds, the Dance Studio
+thumbnails, and the generated-art redistribution notice. Keep these materials
+together when packaging City Life independently.
+
 - `src/shared/cityLifeCatalog.ts`: typed venue/job content, preserving `ex_bowling`,
   `ex_roller`, and `ex_cat_cafe` IDs from the earlier mod. The new `ex_dance_instructor`
   job uses the new `dance_studio` location.

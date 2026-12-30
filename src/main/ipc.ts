@@ -71,6 +71,7 @@ import { keptReplayIds, type SlotReplay } from '@shared/replays'
 import type { RoomVariant } from '@shared/room'
 import type { SavedScene } from '@shared/sceneCreator'
 import { appError, toAppError, truncate } from '@shared/errors'
+import { asGender } from '@shared/gender'
 import {
   getAvailablePoses,
   getQuickstart,
@@ -125,7 +126,7 @@ import {
 import {
   duplicateCharacter,
   exportCharacter,
-  importCharacter,
+  importArchive,
   saveExportFile
 } from './services/characterTransferService'
 import { exportBackup, importBackup } from './services/backupService'
@@ -144,17 +145,18 @@ import {
   listLocalModels,
   modelFolderOf,
   probe as probeComfy,
+  repaintWardrobe,
   resolveTarget as resolveComfyTarget,
   setStateSink as setComfyStateSink,
   start as startComfy,
   type ComfyTarget,
   stopByHand as stopComfyByHand
 } from './services/comfyService'
+import { DETAILER_DENOISE } from '@shared/outfits'
 import { classifyCloud } from '@shared/llm/cloudClassifier'
 import { generatePhoto } from '@shared/llm/cloudImage'
 import type { StructuredRequest } from '@shared/llm/cloudLlm'
 import { completeWithFinalRequest } from './services/finalRequest'
-import type { FeedThreadsResponse } from '@shared/bunnyfeeds'
 import { cancelModCalls, completeModRequest } from '@shared/llm/modCall'
 import {
   listImageModels,
@@ -177,6 +179,7 @@ import {
   type OccasionsFile
 } from '@shared/occasionsFile'
 import { photoExportName, type PhotoMeta, type PhotoRequest } from '@shared/photos'
+import type { ProfileSourceWrite } from '@shared/profilePicture'
 import { exportFileName } from '@shared/characterTransfer'
 import { endingArtExportName } from '@shared/endingPicture'
 import type { ExportKind } from '@shared/sillyTavern'
@@ -192,11 +195,11 @@ import {
   runAbortable,
   setProgressSink
 } from '@shared/jobQueue'
-import { registerPhotoIpc } from './photoIpc'
 import { copyEndingArtTo, generateEndingArt, readEndingArt } from './services/endingArtService'
 import {
   deleteProfilePicture,
   readProfilePicture,
+  readProfileSource,
   writeProfilePicture
 } from './services/profilePictureService'
 import {
@@ -302,10 +305,21 @@ async function enqueueComfyJob<T>(
   })
 }
 
+/** A wardrobe repair's denoise as sent, or a throw where it is not a number inside the slider's range. */
+function assertDenoise(denoise: unknown): number {
+  if (
+    typeof denoise !== 'number' ||
+    !Number.isFinite(denoise) ||
+    denoise < DETAILER_DENOISE.min ||
+    denoise > DETAILER_DENOISE.max
+  ) {
+    throw appError('DENOISE_INVALID', 'That denoise is out of range.', String(denoise))
+  }
+  return denoise
+}
+
 /** Registers every IPC channel; keep this, preload and the d.ts in sync. */
 export function registerIpcHandlers(): void {
-  // The photo feature's three channels, which keep their own module and their own queue.
-  registerPhotoIpc(handle)
   handle('echo:reflectionExport',async(event,charId:string)=>{
     const data=await readReflectionPortrait(charId)
     if(!data)throw Error('Generate or upload an Unheard Soul portrait first.')
@@ -551,11 +565,6 @@ export function registerIpcHandlers(): void {
     runAbortable(group, (signal) => completeStructured<EndingPostsResponse>(request, signal))
   )
 
-  // Bunnyfeeds' thread call: answers what the reader wrote under her posts.
-  handle('llm:completeFeedThreads', (_event, request: StructuredRequest, group: string) =>
-    runAbortable(group, (signal) => completeStructured<FeedThreadsResponse>(request, signal))
-  )
-
   // A Bunnyboard texting turn, streamed. Several can stream at once, so every
   // delta carries its `group` to say whose text it is.
   handle('llm:completeTexting', (event, request: StructuredRequest, group: string) =>
@@ -666,8 +675,13 @@ export function registerIpcHandlers(): void {
   handle('saves:readProfilePicture', (_event, playthroughId: string) =>
     readProfilePicture(playthroughId)
   )
-  handle('saves:writeProfilePicture', (_event, playthroughId: string, png: string) =>
-    writeProfilePicture(playthroughId, png)
+  handle('saves:readProfileSource', (_event, playthroughId: string) =>
+    readProfileSource(playthroughId)
+  )
+  handle(
+    'saves:writeProfilePicture',
+    (_event, playthroughId: string, png: string, source: ProfileSourceWrite) =>
+      writeProfilePicture(playthroughId, png, source)
   )
   handle('saves:deleteProfilePicture', (_event, playthroughId: string) =>
     deleteProfilePicture(playthroughId)
@@ -869,12 +883,50 @@ export function registerIpcHandlers(): void {
       character: Character,
       target: WardrobeTarget,
       paintLayer: string,
+      denoise: number,
       seed: number
     ) => {
-      // Decoded before the queue, so bytes that are not a PNG fail now rather than an hour in.
+      // Decoded and checked before the queue, so a bad input fails now rather than an hour in.
       const paint = decodePng(paintLayer, 'the paint layer')
+      const checked = assertDenoise(denoise)
       return enqueueComfyJob(character, `hands:${target}`, (options) =>
-        fixHands(character, target === 'default' ? null : target, paint, seed, options)
+        fixHands(character, target === 'default' ? null : target, paint, checked, seed, options)
+      )
+    }
+  )
+
+  /*
+   * Repaint's render, queued and cancellable as the hand repair's is, and answering with bytes
+   * for the same reason: nothing is written until the player has looked at it.
+   */
+  handle(
+    'comfy:repaint',
+    (
+      _event,
+      character: Character,
+      target: WardrobeTarget,
+      source: string,
+      paintLayer: string,
+      mask: string,
+      denoise: number,
+      seed: number
+    ) => {
+      // Decoded and checked before the queue, so a bad input fails now rather than an hour in.
+      const sourceBytes = decodePng(source, 'the repaint source')
+      const paint = decodePng(paintLayer, 'the paint layer')
+      const maskBytes = decodePng(mask, 'the repaint mask')
+      const checked = assertDenoise(denoise)
+      return enqueueComfyJob(character, `repaint:${target}`, (options) =>
+        repaintWardrobe(
+          character,
+          target === 'default' ? null : target,
+          sourceBytes,
+          paint,
+          maskBytes,
+          checked,
+          seed,
+          options
+        )
       )
     }
   )
@@ -953,9 +1005,10 @@ export function registerIpcHandlers(): void {
       _event,
       firstName: string,
       lastName: string,
+      gender: unknown,
       brief?: CharacterBrief,
       reference?: ReferenceImage
-    ) => createCharacter(firstName, lastName, brief, reference)
+    ) => createCharacter(firstName, lastName, asGender(gender), brief, reference)
   )
   // The picture her brief was submitted with, for a resumed write.
   handle('chars:reference', (_event, charId: string) => readReference(charId))
@@ -998,8 +1051,9 @@ export function registerIpcHandlers(): void {
       target: WardrobeTarget,
       images: WardrobeFixImage[],
       paintLayer: string | null,
-      kind: WardrobeLayer
-    ) => applyWardrobeFix(charId, target, images, paintLayer, kind)
+      kind: WardrobeLayer,
+      base?: string
+    ) => applyWardrobeFix(charId, target, images, paintLayer, kind, base)
   )
   // The hand repair's own housekeeping: strokes outlive the hand they placed a finger on.
   handle(
@@ -1033,7 +1087,7 @@ export function registerIpcHandlers(): void {
     })
     if (canceled || filePaths.length === 0) return null
 
-    return importCharacter(filePaths[0])
+    return importArchive(filePaths[0])
   })
   // The third transfer channel, with no dialog.
   handle('chars:duplicate', (_event, charId: string) => duplicateCharacter(charId))

@@ -4,6 +4,9 @@
 
 ```ts
 
+import { BrowserWindow } from 'electron';
+import { BrowserWindowConstructorOptions } from 'electron';
+
 // @public
 export interface BackupPart {
     export(context: BackupPartContext): Promise<BackupPartExport>;
@@ -60,6 +63,35 @@ export interface ComfyLaunchContext {
 }
 
 // @public
+export function comfyModelFiles(folder: ComfyModelFolder, refresh?: boolean): Promise<string[]>;
+
+// @public (undocumented)
+export type ComfyModelFolder = keyof typeof MODEL_FOLDER_LOADERS;
+
+// @public
+export interface ComfyNodePack {
+    bytes: number;
+    classes: readonly string[];
+    dirName: string;
+    id: string;
+    // (undocumented)
+    label: string;
+    modules: readonly string[];
+    // (undocumented)
+    owner: string;
+    // (undocumented)
+    repo: string;
+    sha: string;
+    sha256: string;
+}
+
+// @public
+export type ComfyNodePackState = 'installed' | 'missing' | 'invalid' | 'unmanaged';
+
+// @public
+export function comfyNodePackState(modId: string, packId: string): Promise<ComfyNodePackState>;
+
+// @public
 export interface ComfyRenderRequest {
     // (undocumented)
     lora?: {
@@ -91,6 +123,12 @@ export interface ComfyRenderRequest {
 }
 
 // @public
+export function completeModStructured<T>(request: StructuredRequest, signal: AbortSignal, lowLatency?: boolean): Promise<T>;
+
+// @public
+export function createDesktopSurface(owner: string, options: Omit<BrowserWindowConstructorOptions, 'webPreferences'>): BrowserWindow;
+
+// @public
 export function extractZip(archivePath: string, destDir: string, limits?: {
     maxEntries: number;
     maxTotalBytes: number;
@@ -110,9 +148,19 @@ export interface FinalRequestPlan {
 }
 
 // @public
+export function hasExpressionArt(id: string, expression: Emotion): Promise<boolean>;
+
+// @public
+export function installComfyNodePack(modId: string, packId: string, input?: {
+    signal?: AbortSignal;
+    onProgress?: (step: string, percent?: number) => void;
+}): Promise<void>;
+
+// @public
 export interface InvokeContext {
     // (undocumented)
     readonly id: string;
+    readonly senderId: number;
     // (undocumented)
     readonly signal: AbortSignal;
 }
@@ -156,6 +204,9 @@ export type ReadJsonResult<T> = {
 
 // @public
 export function registerComfyLaunchEnvironment(modId: string, provider: EnvironmentProvider): () => void;
+
+// @public
+export function registerComfyNodePack(modId: string, pack: ComfyNodePack): () => void;
 
 // @public
 export function registerFinalRequest(modId: string, hook: FinalRequestHook): () => void;

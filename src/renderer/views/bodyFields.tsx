@@ -1,3 +1,4 @@
+import { genderOf, type PhotoGender } from '../../shared/photoGender'
 import type { JSX } from 'react'
 import { motion } from 'motion/react'
 import {
@@ -6,15 +7,17 @@ import {
   bodyTagLabel,
   bodyOf,
   BODY_FIELDS,
-  BODY_POOLS,
+  bodyPoolsFor,
   cleanBody,
   drawBody,
+  drawnFieldsFor,
   type BodyField,
   type CharacterBody
 } from '../../shared/characterBody'
 import { usePhotoSwitches } from '../stores/photoSwitchHooks'
 import { gestures, quietLift, quietPress, recordField, type EditorField } from '@vx/modkit/renderer'
 import '../vu_styles/BodyFields.css'
+import { PHOTO_FEATURE_ID } from '../../shared/photoSwitches'
 
 /**
  * Her body in the character editor: her build, picked from the pool, and the rest drawn to fit it
@@ -30,35 +33,45 @@ const LABELS: Readonly<Record<BodyField, string>> = {
   breasts: 'Breasts',
   hipsThighs: 'Hips and thighs',
   buttocks: 'Backside',
+  penis: 'Penis',
   pubicHair: 'Pubic hair'
 }
 
 /** What an empty field is drawn as. */
-function noneLabel(field: BodyField, baseAppearance: readonly string[]): string {
-  if (field === 'breasts')
-    return `As her appearance says (${bodyTagLabel(appearanceBreasts(baseAppearance))})`
-  if (field === 'pubicHair') return 'Clean'
-  return 'Average'
+function noneLabel(field: BodyField): string {
+  return field === 'pubicHair' ? 'Clean' : 'Average'
 }
 
 /** Her body on a character, moved from the old key when the character is written. */
-export const PHOTO_BODY_FIELD = recordField<CharacterBody>('photo-feature', {
+export const PHOTO_BODY_FIELD = recordField<CharacterBody>(PHOTO_FEATURE_ID, {
   empty: {},
   legacy: ['body'],
   normalize: (stored, legacy) => cleanBody(stored === undefined ? legacy.body : stored) ?? {}
 })
 
 /** A character write that keeps her body in Photo's slice and retires the old key. */
-export function writeBody(value: unknown) {
+export function writeBody(value: unknown, gender?: PhotoGender) {
   return {
-    ex: PHOTO_BODY_FIELD.with({ ex: {} }, cleanBody(value) ?? {}).ex,
+    ex: PHOTO_BODY_FIELD.with(
+      { ex: {} },
+      // A drafted body carries no gender of its own, so the caller's keeps a guy's size.
+      cleanBody(value, gender ?? (value as BodyForm | undefined)?.gender) ?? {}
+    ).ex,
     body: undefined
   }
 }
 
 /** Her body as the form holds it: whatever the pools allow of what her file has. */
-export function bodyForm(body: CharacterBody | undefined): CharacterBody {
-  return cleanBody(body) ?? {}
+interface BodyForm extends CharacterBody {
+  /** Form-only context; writeBody stores just the five picks. */
+  gender?: 'male'
+}
+
+export function bodyForm(
+  body: CharacterBody | undefined,
+  gender: PhotoGender = 'female'
+): BodyForm {
+  return { ...(cleanBody(body, gender) ?? {}), ...(gender === 'male' ? { gender } : {}) }
 }
 
 export function BodyFieldsSection({
@@ -66,11 +79,14 @@ export function BodyFieldsSection({
   baseAppearance,
   onChange
 }: {
-  body: CharacterBody
+  body: BodyForm
   baseAppearance: readonly string[]
   onChange: (body: CharacterBody) => void
 }): JSX.Element | null {
   const { on: modOn, body: switchedOn } = usePhotoSwitches()
+  const gender = body.gender ?? 'female'
+  const pools = bodyPoolsFor(gender)
+  const change = (value: CharacterBody) => onChange(bodyForm(value, gender))
   const on = switchedOn && modOn
   // Off, the section is not there; what she has is kept, and written back as it was.
   if (!on) return null
@@ -80,16 +96,22 @@ export function BodyFieldsSection({
 
   /** Her build as picked, her chest kept where the build allows it, and the rest drawn fresh. */
   function pickBuild(value: string): void {
-    if (value === NOT_SET) onChange({})
+    if (value === NOT_SET) change({})
     else
-      onChange(
-        drawBody(value === AVERAGE ? undefined : value, baseAppearance, Math.random, body.breasts)
+      change(
+        drawBody(
+          value === AVERAGE ? undefined : value,
+          baseAppearance,
+          Math.random,
+          body.breasts,
+          gender
+        )
       )
   }
 
   /** Her chest as picked; nothing else is drawn again. */
   function pickBreasts(value: string): void {
-    onChange(cleanBody({ ...body, breasts: value }) ?? {})
+    change(cleanBody({ ...body, breasts: value }, gender) ?? {})
   }
 
   return (
@@ -97,9 +119,9 @@ export function BodyFieldsSection({
       <div className="vu-edit-body-head">
         <span className="vu-field-label">Body</span>
         <span className="vu-check-note">
-          Pick her build and her chest, and the rest is drawn to fit, from tags the image model
-          knows; reroll for another combination. Her chest starts from her appearance. Used in her
-          sprites, CGs and photos once they are generated again.
+          {gender === 'male'
+            ? 'Pick a build and chest, then set his other details or reroll them. Penis size is used in explicit solo photos when visible.'
+            : 'Pick a build and chest, and the rest is drawn to fit. Reroll for another combination. The chest starts from the appearance tags. Used in sprites, CGs and photos when drawn again.'}
         </span>
       </div>
       <label className="vu-field" htmlFor="edit-body-build">
@@ -110,29 +132,29 @@ export function BodyFieldsSection({
           value={hasBody ? (body.build ?? AVERAGE) : NOT_SET}
           onChange={(e) => pickBuild(e.target.value)}
         >
-          <option value={NOT_SET}>Not set (her appearance only)</option>
+          <option value={NOT_SET}>Not set (appearance only)</option>
           <option value={AVERAGE}>Average</option>
-          {BODY_POOLS.build.map((tag) => (
+          {pools.build.map((tag) => (
             <option key={tag} value={tag}>
               {bodyTagLabel(tag)}
             </option>
           ))}
         </select>
       </label>
-      {hasBody && (
+      {(hasBody || gender === 'male') && (
         <label className="vu-field" htmlFor="edit-body-breasts">
-          <span className="vu-field-label">{LABELS.breasts}</span>
+          <span className="vu-field-label">{gender === 'male' ? 'Chest' : LABELS.breasts}</span>
           <select
             id="edit-body-breasts"
             className="vu-input vu-select"
-            value={body.breasts ?? appearanceBreasts(baseAppearance)}
+            value={body.breasts ?? appearanceBreasts(baseAppearance, gender)}
             onChange={(e) => pickBreasts(e.target.value)}
           >
-            {BODY_POOLS.breasts.map((tag) => (
+            {pools.breasts.map((tag) => (
               <option
                 key={tag}
                 value={tag}
-                disabled={!allowedBeside({ build: body.build }, 'breasts', tag)}
+                disabled={!allowedBeside({ build: body.build }, 'breasts', tag, gender)}
               >
                 {bodyTagLabel(tag)}
               </option>
@@ -140,12 +162,31 @@ export function BodyFieldsSection({
           </select>
         </label>
       )}
-      {hasBody && (
+      {gender === 'male' &&
+        drawnFieldsFor(gender).map((field) => (
+          <label className="vu-field" htmlFor={`edit-body-${field}`} key={field}>
+            <span className="vu-field-label">{LABELS[field]}</span>
+            <select
+              id={`edit-body-${field}`}
+              className="vu-input vu-select"
+              value={body[field] ?? ''}
+              onChange={(e) => change({ ...body, [field]: e.target.value })}
+            >
+              <option value="">{noneLabel(field)}</option>
+              {pools[field].map((tag) => (
+                <option key={tag} value={tag}>
+                  {bodyTagLabel(tag)}
+                </option>
+              ))}
+            </select>
+          </label>
+        ))}
+      {(hasBody || gender === 'male') && (
         <div className="vu-edit-body-drawn">
           <span className="vu-check-note">
-            {DRAWN_FIELDS.map(
+            {drawnFieldsFor(gender).map(
               (field) =>
-                `${LABELS[field]}: ${body[field] ? bodyTagLabel(body[field]) : noneLabel(field, baseAppearance)}`
+                `${LABELS[field]}: ${body[field] ? bodyTagLabel(body[field]) : noneLabel(field)}`
             ).join(' · ')}
           </span>
           <motion.button
@@ -154,7 +195,7 @@ export function BodyFieldsSection({
             className="vu-pill"
             {...gestures(false, quietLift, quietPress)}
             onClick={() =>
-              onChange(drawBody(body.build, baseAppearance, Math.random, body.breasts))
+              change(drawBody(body.build, baseAppearance, Math.random, body.breasts, gender))
             }
           >
             Reroll
@@ -169,14 +210,15 @@ export function BodyFieldsSection({
 const NOT_SET = 'not-set'
 const AVERAGE = 'average'
 
-/** What the engine drew, shown under her build and her chest. */
-const DRAWN_FIELDS: readonly BodyField[] = ['hipsThighs', 'buttocks', 'pubicHair']
-
 /** Her body as a field in the character editor: read off her, edited, and written back clean. */
 export const BODY_EDITOR_FIELD: EditorField = {
-  read: (character) => bodyForm(bodyOf(character)),
+  read: (character) => bodyForm(bodyOf(character), genderOf(character)),
   write: writeBody,
   Field: ({ value, onChange, baseAppearance }) => (
-    <BodyFieldsSection body={value as CharacterBody} baseAppearance={baseAppearance} onChange={onChange} />
+    <BodyFieldsSection
+      body={value as BodyForm}
+      baseAppearance={baseAppearance}
+      onChange={onChange}
+    />
   )
 }

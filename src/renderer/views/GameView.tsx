@@ -1,3 +1,4 @@
+import { openingStagedAt } from '@shared/opening'
 import { ensureTalents } from '../modEntries/campus-talents'
 import { UnspokenLinkGlitch } from './UnspokenLinkGlitch'
 import { ReckoningModal } from './ReckoningModal'
@@ -5,7 +6,7 @@ import { ReckoningDungeonView } from './ReckoningDungeon'
 import { dungeonVisible } from '../stores/reckoningDungeon'
 import { ensureEchoes } from '../stores/echoAssignments'
 import { useModsStore } from '../stores/modsStore'
-import { slotActivityAvailable } from '../mods/hooks'
+import { relaxRows, slotActivityAvailable } from '../mods/hooks'
 import { finishSlotActivity, resumeSlotActivity } from '../stores/slotActivity'
 import {
   useEffect,
@@ -20,9 +21,10 @@ import {
   type WheelEvent as ReactWheelEvent
 } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { AUDIO_FILES, pitchSemitonesOf, VOICE_PITCH_DEFAULT } from '@shared/audio'
+import { VOICE_PITCH_DEFAULT, voiceSemitonesOf } from '@shared/audio'
 import { isPermanent } from '@shared/errors'
 import { canContinueAfter, GAME_OVER_SCENES, gameCompleteSceneOf } from '@shared/gameOver'
+import { genderOf, PRONOUNS } from '@shared/gender'
 import { hashString } from '@shared/hash'
 import { isGameOver } from '@shared/money'
 import { semesterCalendarOf } from '@shared/semesters'
@@ -95,6 +97,7 @@ import {
 } from './spriteBreath'
 import {
   abandonClassify,
+  abandonCreatedOpening,
   abandonEndingCall,
   abandonTurn,
   advance,
@@ -109,10 +112,12 @@ import {
   lastIntroPromptText,
   lastScenePromptText,
   lastTurnAuthored,
+  lastTurnCreated,
   leaveCreatedScene,
   leaveForNextSemester,
   leaveToMenu,
   manualSaveOffer,
+  milestonesOffer,
   quitToDesktop,
   relax,
   retryClassify,
@@ -123,6 +128,7 @@ import {
   rewind,
   goHome,
   endInDebt,
+  firstFailedTransfer,
   forward,
   saveMemoryEdits,
   speakerNameOf,
@@ -130,6 +136,7 @@ import {
   submitAction,
   submitQuizAnswer,
   submitGift,
+  transferOffer,
   turnPromptEditable
 } from '../stores/gameLoop'
 import {
@@ -188,7 +195,8 @@ import {
   slotActionsNow
 } from '../stores/slotActions'
 import { isWebBuild } from '../platform'
-import { noNsfwImagesOf, useSettingsStore } from '../stores/settingsStore'
+import { matchCgBiologyOf, noNsfwImagesOf, useSettingsStore } from '../stores/settingsStore'
+import { stockCgsInPlay } from '@shared/positions'
 import { useUiStore } from '../stores/uiStore'
 import { BunnyboardModal } from './BunnyboardModal'
 import { CastModal } from './CastModal'
@@ -221,6 +229,7 @@ import { RankUpModal } from './RankUpModal'
 import { SaveGameModal } from './SaveGameModal'
 import { SceneMemoriesModal } from './SceneMemoriesModal'
 import { SaveSceneModal } from './SaveSceneModal'
+import { TransferFailure, TransferStudentModal } from './TransferStudentModal'
 import { JobsModal } from './JobsModal'
 import { GiftMessageModal } from './GiftMessageModal'
 import { GiftTargetModal } from './GiftTargetModal'
@@ -241,9 +250,6 @@ const REVEAL_MS = 18
 
 /** What has a sound as it is typed: a letter or a digit, and nothing a space or a mark says. */
 const VOICED = /[\p{L}\p{N}]/u
-
-/** How far a voice takes the blip, either side of the file as recorded. */
-const VOICE_RANGE = AUDIO_FILES.voice.pitch
 
 /** What a goodbye row on the epilogue's menu is keyed by, and where its character id starts. */
 const FAREWELL_KEY = 'farewell:'
@@ -295,6 +301,7 @@ type OpenPanel =
   | { kind: 'settings' }
   | { kind: 'saveGame' }
   | { kind: 'loadGame' }
+  | { kind: 'transfer' }
   | { kind: 'appSettings' }
   | { kind: 'controls' }
   | { kind: 'mods' }
@@ -598,6 +605,7 @@ export function GameView(): JSX.Element {
   const talentsOn = useModOn('campus-talents')
   const echoOn = useModOn('echo')
   const sceneInput = useSceneInputLayout()
+  const interlude = useGameStore(s => s.interlude)
   const bg = useGameStore((s) => s.bg)
   const time = useGameStore((s) => s.time)
   const date = useGameStore((s) => s.date)
@@ -618,6 +626,14 @@ export function GameView(): JSX.Element {
   const cgReady = useGameStore((s) => s.cgReady)
   const customCgReady = useGameStore((s) => s.customCgReady)
   const noNsfwImages = useSettingsStore(noNsfwImagesOf)
+  const stockCgs = stockCgsInPlay(
+    useGameStore((s) => s.playerPronouns),
+    useSettingsStore(matchCgBiologyOf)
+  )
+  const pictureInScenes = useSettingsStore(
+    (s) => s.settings?.showProfilePictureInScenes === true
+  )
+  const profilePicture = useGameStore((s) => s.profilePicture)
   const charKeyToId = useGameStore((s) => s.charKeyToId)
   const characters = useGameStore((s) => s.characters)
   const currentLine = useGameStore((s) => s.currentLine)
@@ -734,6 +750,8 @@ export function GameView(): JSX.Element {
   useEffect(() => {
     if (panelGone) closePanel()
   }, [panelGone])
+  /** What waits on the failed turn's modal to finish leaving: a created scene's way out. */
+  const afterTurnFailure = useRef<(() => void) | null>(null)
   /**
    * The glyphs a gift threw off her, until the last of them has faded. Armed `waiting` when the
    * present is handed over and raised on the line her reply opens with, so what they answer is
@@ -964,6 +982,43 @@ export function GameView(): JSX.Element {
   }
 
   /**
+   * A created scene whose opening failed, given up on: back to the creator its draft is still
+   * on, or to the menu with Settings open. It leaves once the failure modal has faded, under the
+   * cover still down for the opening, or under one of its own where the stage was already
+   * revealed; nothing is written.
+   */
+  function leaveFailedOpening(to: 'creator' | 'settings'): void {
+    // A modal already answered is on its way out.
+    if (!useGameStore.getState().turnError) return
+    const leftIn = half
+    const arrive = (): void => {
+      if (to === 'creator') {
+        void arriveAtCreator(leftIn)
+        return
+      }
+      void (async () => {
+        await leaveCreatedScene()
+        // Ahead of the modal, which reads the hour once as it mounts.
+        setMenuTheme(leftIn)
+        setView('mainMenu')
+        useUiStore.getState().openModal('settings')
+        endCrossing()
+      })()
+    }
+    afterTurnFailure.current = () => {
+      const phase = useCrossingStore.getState().phase
+      if (phase === 'closing' || phase === 'holding') {
+        coverSwap(arrive)
+        return
+      }
+      cancelCrossing()
+      beginCrossing(undefined, menuCrossing(leftIn))
+      coverSwap(arrive)
+    }
+    abandonCreatedOpening()
+  }
+
+  /**
    * A created scene whose last line has turned: the curtain comes down and, where there is
    * anything to keep, holds on the save question before the creator is revealed.
    */
@@ -1094,7 +1149,7 @@ export function GameView(): JSX.Element {
     emotions,
     lock: cgLock,
     hasCharacter: (charId) => Boolean(characters[charId]),
-    ready: { cgReady, customCgReady },
+    ready: { cgReady, customCgReady, stockCgs },
     noNsfwImages
   })
 
@@ -1111,18 +1166,30 @@ export function GameView(): JSX.Element {
   const backgrounds = useAssetStore((s) => s.backgrounds)
   const listedBgs = useMemo(() => new Set(allBackgrounds(backgrounds)), [backgrounds])
 
-  // What the player picked wins the layer, and only the layer: `bg` is still what the scene
-  // reports. A game over plays on black, with no background at all.
-  const shownBg = bgOverride ?? bg
-  const roomCharId = shownBg ? roomOwnerOf(shownBg, roomBgToCharId, listedBgs) : undefined
+  // An opening owns its backdrop; elsewhere the player's pick wins only the layer, while `bg`
+  // remains what the scene reports. A game over plays on black, with no background at all.
+  const openingRoom = useGameStore(s => s.openingRoom)
+  const openingPlayback = useGameStore(s => s.openingPlayback)
+  const openingLook = useGameStore(s => s.openingLook)
+  const openingStaged = openingPlayback && openingStagedAt(openingLook,
+    openingPlayback.indices[Math.max(0, openingPlayback.index)] ?? 0)
+  const openingBg = openingPlayback && openingLook
+    ? (openingStaged && openingRoom?.ready && characters[openingRoom.charId] ? roomBgIdOf(characters[openingRoom.charId]) : SLOT_BG)
+    : null
+  const shownBg = interlude ? SLOT_BG : openingBg ?? bgOverride ?? bg
+  const roomCharId = !interlude && openingStaged && openingRoom?.ready ? openingRoom.charId
+    : shownBg ? roomOwnerOf(shownBg, roomBgToCharId, listedBgs) : undefined
   // Cache-buster for a room regenerated this session.
   const roomVersion = useSpriteVersion(roomCharId)
   // The same cache-buster for the speaker's portrait: the player can reframe one mid-playthrough.
   const spriteVersions = useCharacterStore((s) => s.spriteVersion)
   // Which half of the day the layer resolves; the epilogue is always night.
-  const half = isEpilogueNight(date, time, graduationSeen) ? 'night' : slotHalf(time)
+  // A held landing stays on the finished slot.
+  const shownDate = interlude?.now.from.date ?? date
+  const shownTime = interlude?.now.from.time ?? time
+  const half = interlude ? slotHalf(shownTime) : isEpilogueNight(date, time, graduationSeen) ? 'night' : slotHalf(time)
   // The sky over this slot, which picks the background's render and the mark the chromes wear.
-  const slotSky = slotWeather(weather, date, time, graduationSeen)
+  const slotSky = slotWeather(weather, shownDate, shownTime, interlude ? false : graduationSeen)
   const wet = isWet(slotSky)
   // How the reader's cold stands this slot, where it shows.
   const coldStage = coldStageAt(readerCold ?? undefined, globalSlotOf(date, time))
@@ -1390,7 +1457,10 @@ export function GameView(): JSX.Element {
       useAudioStore.getState().play('narrator')
       return
     }
-    const semitones = pitchSemitonesOf(speaking.voicePitch ?? VOICE_PITCH_DEFAULT, VOICE_RANGE)
+    const semitones = voiceSemitonesOf(
+      speaking.voicePitch ?? VOICE_PITCH_DEFAULT,
+      genderOf(speaking)
+    )
     useAudioStore.getState().play('voice', { semitones })
   }, [revealed, text, speakingCharId, characters, dungeonOpen])
 
@@ -1531,15 +1601,38 @@ export function GameView(): JSX.Element {
     !quiz &&
     !action.trim()
 
-  const blocked = blockedBefore || photoShown
+  // The first transfer student whose generation failed. A created scene or a replay has no
+  // playthrough of its own, so no transfer of any is said there.
+  const transferFailed = useGameStore((s) =>
+    created || replaying ? null : firstFailedTransfer(s.transferJobs)
+  )
+  const endingAwaitsTransfers = useGameStore((s) => s.endingAwaitsTransfers)
+  /**
+   * Her failure is said on the landing while nothing moves under it, a landing a save was loaded
+   * onto included, once no photo's is, and at an ending parked on its opening while transfers are
+   * out; never over the transfer students' sheet, which raises it itself.
+   */
+  const transferShown =
+    transferFailed !== null &&
+    ((landingHeld &&
+      !sceneActive &&
+      !blockedBefore &&
+      !photoShown &&
+      !covered &&
+      !gameOver &&
+      !quiz &&
+      !action.trim()) ||
+      (endingAwaitsTransfers && waitingForLine && panel?.kind !== 'transfer'))
+
+  const blocked = blockedBefore || photoShown || transferShown
 
   /**
    * The playthrough's opening owns the screen: nothing on it but the dialogue box,
    * `BASE_REVEAL` and, once the turn is handed back, the input.
    */
-  const cinematic = isOrientationSlot(date, time, semesterIndex)
+  const cinematic = !interlude && isOrientationSlot(date, time, semesterIndex)
   /** The graduation epilogue: an authored screen the reader still reads and types on. */
-  const epilogue = isGraduationSlot(date, time) && !gameOver
+  const epilogue = !interlude && isGraduationSlot(date, time) && !gameOver
   /** A screen the game wrote end to end; each leaves at most `BASE_REVEAL` standing. */
   const authored = cinematic || epilogue || Boolean(gameOver)
   /**
@@ -1777,10 +1870,20 @@ export function GameView(): JSX.Element {
       void finishSlotActivity(slotActivity.owner, slotActivity.id, false, 'The activity is no longer available, so it ended without being completed.')
     }
   }, [slotActivity, busy, awaitingInput, replaying, turnError, sceneEnding, activitySwitches])
-  const slotActions = useMemo(
+  // The Relax row's words and a mod's extra rows, re-read whenever a mod is switched, so they follow its switch.
+  const relaxText = useSyncExternalStore(subscribeHookRules, () =>
+    [relaxAction(time).text, ...relaxRows({ date, time }).map(row => row.label)].join('\n'))
+  const slotActions = useMemo<LandingRow[]>(
     // A created scene and a replay have no slot, and their landing is never drawn.
-    () => (created || replaying ? [] : [...slotActionsNow(), relaxAction(time)]),
-    [date, time, events, classes, job, playerSchedule, classRecords, calendar, activitySwitches]
+    () => (interlude ? interlude.interlude.rows.map((row, index) => ({
+      key: `interlude:${index}`,
+      text: row.label,
+      tone: row.card ? 'plan' as const : 'idle' as const,
+      word: row.card ? null : undefined,
+      verdict: null
+    }))
+      : created || replaying ? [] : [...slotActionsNow(), relaxAction(time), ...relaxRows({ date, time }).map((row, index) => ({ key: `relax:${index}`, text: row.label, tone: 'idle' as const, verdict: null, relaxPick: row.onPick }))]),
+    [date, time, events, classes, job, playerSchedule, classRecords, calendar, activitySwitches, interlude, relaxText]
   )
 
   /** The epilogue's own row, in the slot actions' place: a button per goodbye still owed. */
@@ -1811,6 +1914,13 @@ export function GameView(): JSX.Element {
   )
 
   function onSlotAction(index: number): void {
+    if (interlude) {
+      if (busy || blocked || !awaitingInput) return
+      const row = interlude.interlude.rows[index]
+      if (!row) return
+      interlude.pick(index)
+      return
+    }
     /**
      * The epilogue's menu is not a turn: a row is a goodbye scene of its own, and the
      * last one ends the game. Neither is ever routed through `submitAction` — there is no hour
@@ -1843,9 +1953,10 @@ export function GameView(): JSX.Element {
     setAction('')
     // Relax spends the hour on nothing: no classifier and no scene, and its wait is reported the
     // same way, the landing standing with Go turning until its line is up.
-    if (chosen.key === RELAX_KEY) {
+    if (chosen.key === RELAX_KEY || chosen.relaxPick) {
       setSending(true)
-      void relax()
+      try { chosen.relaxPick?.() } catch (error) { console.warn('[mods] relax row failed', error) }
+      void relax(chosen.key === RELAX_KEY)
       return
     }
     // A button spends the turn exactly as the box does, so the wait is reported the same —
@@ -1861,7 +1972,7 @@ export function GameView(): JSX.Element {
    * runs. Guards on `busy`/`awaitingInput` directly, not `blocked`, which the open map raises.
    */
   function onGoTo(locationId: string, placeLabel: string): void {
-    if (busy || !awaitingInput) return
+    if (interlude || busy || !awaitingInput) return
     closePanel()
     setAction('')
     // The gift's arrangement: the panel closes, then the turn is spent, so the wait is reported
@@ -2067,7 +2178,8 @@ export function GameView(): JSX.Element {
               emotions[charId] ?? 'neutral',
               outfitLock[charId],
               outfitReady[charId],
-              customCgReady[charId]
+              customCgReady[charId],
+              stockCgs
             )
             return (
               <PortraitSlot
@@ -2175,7 +2287,7 @@ export function GameView(): JSX.Element {
         <SceneChrome
           inputLayout={sceneInput}
           theme={half}
-          date={date}
+          date={shownDate}
           season={season}
           night={half === 'night'}
           weather={slotSky}
@@ -2188,6 +2300,8 @@ export function GameView(): JSX.Element {
           speakerName={speaker}
           speakerCharId={speakingCharId}
           speakerVersion={speakingCharId ? (spriteVersions[speakingCharId] ?? 0) : 0}
+          readerPicture={pictureInScenes && profilePicture ? profilePicture : undefined}
+          narrated={currentLine?.speaker === ''}
           text={text}
           marks={currentLine?.status?.marks}
           revealed={revealed}
@@ -2230,6 +2344,7 @@ export function GameView(): JSX.Element {
           calendarBadge={calendarBadge}
           bunnyboardBadge={bunnyboardBadge}
           railDead={false}
+          createdScene={created}
           modButtons={!created && !replaying}
           onCalendar={() => setPanel({ kind: 'calendar' })}
           onBunnyboard={() => useBunnyboardStore.getState().openApp()}
@@ -2245,9 +2360,10 @@ export function GameView(): JSX.Element {
            menu — the same answers, asked a different question. No turn: every answer is a row. */
         <LandingChrome
           theme={half}
-          date={date}
+          date={shownDate}
           season={season}
           night={half === 'night'}
+          lateNight={interlude?.now.clock === 'late-night'}
           weather={slotSky}
           epilogue={epilogue}
           covered={covered}
@@ -2257,6 +2373,9 @@ export function GameView(): JSX.Element {
           held={epilogue ? turnHeld : landingHeld}
           sending={sending}
           text={text}
+          speakerName={openingPlayback ? speaker : undefined}
+          speakerCharId={openingPlayback ? speakingCharId : undefined}
+          speakerVersion={speakingCharId ? (spriteVersions[speakingCharId] ?? 0) : undefined}
           marks={currentLine?.status?.marks}
           revealed={revealed}
           fullyRevealed={fullyRevealed}
@@ -2276,7 +2395,7 @@ export function GameView(): JSX.Element {
           inputDead={!awaitingInput}
           inputFocus={!blocked}
           /* The turn is the whole of the test, and the epilogue does not take one. */
-          turnShown={!epilogue && (inputShown || sending)}
+          turnShown={!interlude && !epilogue && (inputShown || sending)}
           /* Which of the screen's own controls this kind of screen hands over. **The
              epilogue's set, whether or not a goodbye call is out**: `shown` reads `sceneActive`,
              which rises the moment the reader presses a row, and the menu he is looking at is
@@ -2364,7 +2483,7 @@ export function GameView(): JSX.Element {
             key="map"
             theme={half}
             onClose={closePanel}
-            onGo={landingSlot && shopReady && !epilogue ? onGoTo : undefined}
+            onGo={landingSlot && shopReady && !epilogue && !interlude ? onGoTo : undefined}
           />
         )}
       </AnimatePresence>
@@ -2443,11 +2562,13 @@ export function GameView(): JSX.Element {
           <GiftMessageModal
             key="giftMessage"
             theme={half}
-            // A girl the reader has not been told the name of is given to as "her".
-            firstName={
+            // Somebody the reader has not been told the name of is given to as "her" or "him".
+            recipient={
               charInfo[panel.charId]?.nameKnown
-                ? (characters[panel.charId]?.firstName ?? 'her')
-                : 'her'
+                ? (characters[panel.charId]?.firstName ?? 'them')
+                : characters[panel.charId]
+                  ? PRONOUNS[genderOf(characters[panel.charId])].them
+                  : 'them'
             }
             onClose={closePanel}
             onSend={(message) => {
@@ -2491,6 +2612,8 @@ export function GameView(): JSX.Element {
               useBunnyboardStore.getState().closeApp()
               setPanel({ kind: 'jobs' })
             }}
+            // Save Game's gate, dead through a scene as the calendar's Replay is.
+            milestonesOffer={milestonesOffer()}
           />
         )}
       </AnimatePresence>
@@ -2544,8 +2667,15 @@ export function GameView(): JSX.Element {
 
       {/* The player's turn failed; the scene behind it is already rewound to before Go.
           Two shapes, on whose words the action was: the reader's own are his to reword,
-          and an authored premise stays private, with its failed prompt editable after a refusal. */}
-      <AnimatePresence>
+          and an authored premise stays private, with its failed prompt editable after a refusal.
+          A created scene is only left once the modal has gone, so leaving does not cut its fade short. */}
+      <AnimatePresence
+        onExitComplete={() => {
+          const leave = afterTurnFailure.current
+          afterTurnFailure.current = null
+          leave?.()
+        }}
+      >
         {turnFailed &&
           turnError &&
           (authoredFailure ? (
@@ -2580,12 +2710,17 @@ export function GameView(): JSX.Element {
               permanentDetail
               extraText={turnPromptEditable() ? 'Edit prompt' : undefined}
               onExtra={() => setPanel({ kind: 'editPrompt', source: 'turn' })}
+              // A created scene's failed opening is given up on by leaving the scene.
               onSettings={() => {
+                if (lastTurnCreated()) {
+                  leaveFailedOpening('settings')
+                  return
+                }
                 abandonTurn()
                 setPanel({ kind: 'appSettings' })
               }}
               onRetry={retryTurn}
-              onAbandon={abandonTurn}
+              onAbandon={() => (lastTurnCreated() ? leaveFailedOpening('creator') : abandonTurn())}
             />
           ))}
       </AnimatePresence>
@@ -2611,7 +2746,7 @@ export function GameView(): JSX.Element {
               // The scene has already been cut back once, so the advice starts there.
               hint={
                 <>
-                  If the model is refusing to write due to prohibited content, try rewording "The reader's action:" first. Avoid any explicit sexual words, replacing them with vague descriptions: "make love" instead of "fuck", "use her mouth" instead of "blowjob".
+                  If the model is refusing to write due to prohibited content, try rewording "The reader's action:" first. Avoid any explicit sexual words, replacing them with vague descriptions: "make love" instead of "fuck", "use their mouth" instead of "blowjob".
                   <br/> If rewording the action doesn't work, start rewriting or removing words from THE SCENE SO FAR or the STORY SO FAR.
                   <br/> Replacing specific sexual details with a vague "They shared an intimate encounter" usually unblocks the scene and allows you to continue.
                 </>
@@ -2786,9 +2921,13 @@ export function GameView(): JSX.Element {
         )}
       </AnimatePresence>
 
+      {/* A transfer student whose generation failed, on the landing under the photo's terms and
+          at an ending waiting on her. */}
+      <TransferFailure theme={modalTheme} charId={transferShown ? transferFailed : null} />
+
       {/* The Game menu — the ⚙ and Escape both open it — the Settings, Controls and Feedback
           modals it opens, Save Game, Load Game re-entering under this view's own crossing rather
-          than the Main Menu's, and the leave and quit confirmations. Every one of them wears the stage's
+          than the Main Menu's, the transfer students' sheet, and the leave and quit confirmations. Every one of them wears the stage's
           own half rather than the clock's (`half`, not `modalTheme`): it is what `toMenu()`'s
           crossing already carries at both ends, and what Load Game's own entry crossing takes as
           its `from`. */}
@@ -2804,6 +2943,9 @@ export function GameView(): JSX.Element {
             {...(created || replaying
               ? {}
               : { onLoadGame: () => setPanel({ kind: 'loadGame' }) })}
+            // Nor a roster to add a transfer student to.
+            transferOffer={created || replaying ? undefined : transferOffer()}
+            onTransfer={() => setPanel({ kind: 'transfer' })}
             onFeedback={() => setPanel({ kind: 'feedback' })}
             onSettings={() => setPanel({ kind: 'appSettings' })}
             onMods={() => setPanel({ kind: 'mods' })}
@@ -2871,6 +3013,11 @@ export function GameView(): JSX.Element {
 
         {panel?.kind === 'loadGame' && (
           <LoadGameModal key="load-game" theme={half} onClose={closePanel} />
+        )}
+
+        {/* The transfer students waiting for the next timeslot, and the way to add another. */}
+        {panel?.kind === 'transfer' && (
+          <TransferStudentModal key="transfer" theme={half} onClose={closePanel} />
         )}
 
         {/* The app's own settings, the same modal the Main Menu opens. An arm of

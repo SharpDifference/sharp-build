@@ -5,8 +5,113 @@
 - Main's `registerRequestSender` lets one tagged mod send a scene call in place of the game, after
   the reshaper, and answer `{ reply }` or null to let the call go as built.
 
+- `vxmod`, the command that builds a mod outside the repo: `build` (with `--watch`), `pack` and
+  `check`. It writes `vxmod.json`, the list of hooks included, from `src/mod.ts`, `package.json` and
+  the code. The package has a build of its own (`npm run build`) and two dependencies, esbuild and
+  fflate. It is not published yet.
+- `ModSpec` in `shared`: what a mod's `src/mod.ts` exports.
+- `@vx/modkit/test`, and something to import at run time behind the other entries, for a mod's own
+  tests: the real `shared`, and stand-ins for `renderer` and `main`.
+
+- Venus University 0.9.4: a cast scene's wardrobe and CG rules moved from the system prompt to the
+  user message, after NOW. They are a scene part of their own, `sceneRules`; `jsonRules` keeps
+  the rules every scene shares. A mod that reorders or drops scene parts should keep both.
+  `StructuredRequest` gains `maxOutputTokens`, a reply ceiling that can only lower the player's.
+
+- Approved-list installs keep their source when the list moves. Custom installs stay tied to their address.
+- Repo releases without a matching zip are skipped. Current-schema manifests with unknown fields
+  stay unavailable with a manifest error.
+
+- Installed releases can only be replaced from their recorded source. Shared new requirements use
+  the approved list first, then custom sources in settings order among requesters that can supply a compatible release.
+- Lists and repo sources keep newer manifests as unavailable release metadata alongside usable releases.
+- Repo sources check at most the newest 20 eligible releases, with four manifest reads at a time.
+- An invalid development source override refuses the approved list independently of custom sources.
+
+- `sendLateText` sends a contact's texts as her reaching out, mid-slot, and answers their message ids.
+- `comfyModelFiles` lists a ComfyUI model folder's files, from the game's install or the player's own server.
+- `readerPictureAction` adds an action beside the reader’s avatar and can open its native crop panel.
+- `prompts['slot-posts']` hands its lines an optional `posters`: the characters who may write a post
+  a mod asks for outside the slot's opening. The opening's own call leaves it out.
+
+- The host freezes parsed source listings and validates their artwork metadata. Main returns an
+  independent result for each configured source. Out-of-range optional libraries are left out of
+  the install planner and loader's export checks.
+
+- Install planning checks library exports with the loader's shared rule, including retained
+  dependents. Source stream cleanup preserves deadlines and the original refusal.
+
+- Host shared parses strict `vxsource.json` lists and plans greedy installs and removals with
+  the loader's dependency ordering. Main reads bounded list/repo sources and owns `modSources`;
+  fetching does not confer approval on custom sources. No screen or install IPC is added.
+- Mods can hold a landing through a late night, stage an opening, extend Relax, and veto a DM meet-up check.
+  A held night's end calls `slotSettled` with `lateNight`, and `clock()` reads that evening while it holds.
+  `saveChanges` answers `deferred` while a held landing is up, so a mod's write no longer saves over the paid night's ledger.
+  `useConversation` shows a thread as the phone does; `conversation` and `subscribeConversation` keep every message.
+- Mods can open texting during commitments and mark contacts idle, with saved delayed replies and their texting ledger context.
+- Mods can opt into phone receipts, presence wording and lights, a Chats header, meet-up confirmation and custom acceptance text, and quiet thread notes.
+  `readerCommitment` reads the reader's class, shift or plan in a slot, `readerBooked` books him so no unprompted invitation comes,
+  and `hangoutCheck` names the slot a meet-up is for.
+
+- Optional `ModDef.game` declares supported Venus University versions. Manifest `game`
+  ranges now propagate to mod-menu metadata; undeclared or out-of-range support is
+  shown with advisory confirmation before enabling mods and game entry.
+- Main code can pin a ComfyUI custom-node pack of its own with `registerComfyNodePack`, install it
+  into the game's managed ComfyUI on demand with `installComfyNodePack`, and read it with
+  `comfyNodePackState`. `renderComfyImage` refuses a graph naming a class the server lacks as
+  `COMFY_NODES_MISSING`, naming the pack.
+- `comfyNodePackState` checks the loaded classes on the player's own ComfyUI, with a short
+  deadline and a one-minute cache cleared when its source or address changes. The existing
+  `subscribeLocalImageSource` also notifies mods when the external address changes.
+- `optionControls` draws a mod's own control under one of its ungrouped options on the Mods screen.
+- `gameFacts` and `useGameFacts` include the reader's pronouns. Shared `readerWordsOf` gives mods the
+  same pronoun forms the game uses.
+- `genderOf`, `pronounsOf`, `PRONOUNS`, `fillPronouns`, `pronounTag` and `readerGenderOf`
+  (`shared`), with the `Gender` and `Pronouns` types, are the game's own words for a character's
+  gender, so a mod's text about a character can follow it as the game's does.
+
+- Scene exchange context includes each participant's normalized `gender` and
+  `scene.readerPronouns`, so auxiliary scenes preserve 0.9 identities without
+  inferring them from names.
+
+- Venus University 0.9.2 integration keeps the existing positional prompt helpers,
+  second-person memory status calls, and requests without a `thinking` row working.
+  New calls can use upstream's gender, attraction and reader-pronoun arguments and
+  per-task reasoning rows; legacy `minThinking` still raises the selected level.
+  Scene prompt hooks keep the older `subjectTags` list and add `subjectTagsByGender`.
+- New Game's prompt-text edits and custom class counts apply to the new split
+  requests, including combined profile/secrets calls and later-semester students.
+  Editable defaults now match upstream's gender-neutral prose and `lowrise` answer.
+
+- Activities can call `setSceneSuggestionsPaused` to pause optional scene suggestions for
+  the loaded game. Providers can query `sceneSuggestionsPaused`, render from
+  `useSceneSuggestionsPaused` or observe boolean changes with `subscribeSceneSuggestionsPaused`.
+  A pause is ignored while its mod is off and expires on load or exit.
+- Renderer mods can check a partner's current availability with `freeForInvitation`
+  and start a native encounter with `startInvitedScene`. The host checks availability
+  again before entry and initializes the mod's scene data before the first prompt.
+- `openSceneExchange` records dialogue already displayed by a mod during a story or
+  Creator scene. The handle belongs to that decision point. A repeated turn ID is
+  acknowledged once, and deferred story saves cannot overwrite a newly loaded game.
+  `keepSceneLedgerEntry` can veto a scene result before it is combined with text messages.
+- Desktop mods can open a sandboxed window with `createDesktopSurface`, check for
+  expression art, and send a cancellable structured request to the configured provider.
+  The auxiliary page communicates through its mod's channel namespace. A main invoke
+  handler can use its host-provided `senderId` to associate a surface with the calling window.
+- Shared exports the native `JobDef`, `LocationDef` and `BackgroundSets` types for
+  mod-owned catalogues and background filters. These are erased type exports;
+  no native catalogue values or runtime APIs are exposed.
+
+- `addMemory` accepts `replacingUnmarked` to replace unmarked memories a mod wrote before its switch.
+- `scene()`, `useScene(select)` and `subscribeScene` read the scene on screen, in a playthrough,
+  a created scene or a replay, as a frozen `SceneView` the kit defines: who is in it, its lines with speakers by id, where it is, what the
+  slot is, and the game's own answers on the turn. `holdTurn(id)` holds the reader's turn while
+  a mod settles something, and its release gives the turn back once.
+
 - Renderer exports native `spriteUrl` for character sprites, including cache versions and
   staging, through the game's desktop/web image resolver.
+- Renderer exports `profileUrl` for a character's square portrait and `useSpriteVersion`
+  for its current image revision. A saved speaker ID can resolve even after leaving the roster.
 
 - Renderer readers expose whether image API credentials are configured and the selected local
   image source, with component hooks and subscriptions for each. No keys, URLs or settings

@@ -4,6 +4,10 @@
  */
 export { registerComfyLaunchEnvironment } from '../../../../src/main/services/comfyLaunchEnvironment'
 export type { ComfyLaunchContext } from '../../../../src/main/services/comfyLaunchEnvironment'
+export { registerComfyNodePack } from '../../../../src/main/services/comfyNodePacks'
+export type { ComfyNodePack } from '../../../../src/main/services/comfyNodePacks'
+export { comfyNodePackState, installComfyNodePack } from '../../../../src/main/services/setupService'
+export type { ComfyNodePackState } from '../../../../src/main/services/setupService'
 export { registerFinalRequest, registerRequestSender } from '../../../../src/main/services/finalRequest'
 export type { FinalRequestHook, FinalRequestPlan, RequestSender, RequestSenderContext } from '../../../../src/main/services/finalRequest'
 export { readJsonFile, writeAtomicBytes, writeAtomicJson } from '../../../../src/main/services/jsonFile'
@@ -25,5 +29,9 @@ export { modIsOn, modOptionOn } from '../../../../src/main/services/modsService'
 
 export type { InvokeContext, InvokeHandler } from '../../../../src/main/mods/invoke'
 
-export { renderComfyImage } from '../../../../src/main/services/comfyService'
-export type { ComfyRenderRequest } from '../../../../src/main/services/comfyService'
+export { comfyModelFiles, renderComfyImage } from '../../../../src/main/services/comfyService'
+export type { ComfyModelFolder, ComfyRenderRequest } from '../../../../src/main/services/comfyService'
+
+export { createDesktopSurface } from '../../../../src/main/mods/desktopSurface'
+
+export { completeModStructured, hasExpressionArt } from '../../../../src/main/mods/structuredRequest'

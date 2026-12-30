@@ -33,6 +33,14 @@ export function assertSafeId(id: string, pattern: RegExp, code: string, message:
 export function assertSafePlaythroughId(playthroughId: string): void;
 
 // @public
+export interface BackgroundSets {
+    // (undocumented)
+    exterior: string[];
+    // (undocumented)
+    interior: string[];
+}
+
+// @public
 export const BACKUP_ZIP_LIMITS: {
     maxEntries: number;
     maxTotalBytes: number;
@@ -55,6 +63,7 @@ export function carryModFiles(context: TermFilesContext): Promise<void>;
 
 // @public
 export interface Character {
+    attractedTo?: Attraction;
     backstory: string;
     baseAppearance: string[];
     // (undocumented)
@@ -72,6 +81,7 @@ export interface Character {
     expressionTags: Record<Emotion, string[]>;
     // (undocumented)
     firstName: string;
+    gender?: 'male';
     generationSeed: number;
     giftPreferences: GiftPreferences;
     height: number;
@@ -90,7 +100,7 @@ export interface Character {
     pose: string;
     preferredStat: StatKey;
     profileCrop?: ProfileCrop;
-    regenTags?: Partial<Record<RegenTarget, PromptEdit>>;
+    regenTags?: Partial<Record<RegenTarget, KeptEdit>>;
     roomPrompt: string;
     // (undocumented)
     schemaVersion: 3;
@@ -104,10 +114,7 @@ export interface Character {
 }
 
 // @public
-export function characterLoraOf(character: Pick<Character, 'lora'>): {
-    name: string;
-    weight: number;
-} | null;
+export function characterLoraOf(character: Pick<Character, 'lora'>): DrawnLora | null;
 
 // @public
 export type CharacterTrait = NativeCharacterTrait | (string & {});
@@ -168,6 +175,9 @@ export interface CharMemory {
 
 // @public
 export interface ChatMessage {
+    accepted?: true;
+    afterNight?: true;
+    awaitingReply?: true;
     date: number;
     error?: boolean;
     everydayAsk?: EverydayAsk;
@@ -176,7 +186,12 @@ export interface ChatMessage {
     id: string;
     invite?: true;
     inviteKind?: InviteKind;
+    late?: true;
+    ledgered?: true;
+    // (undocumented)
+    outgoingPhoto?: OutgoingPhoto;
     reachOut?: true;
+    readByContact?: true;
     // (undocumented)
     sender: ChatSender;
     // (undocumented)
@@ -209,21 +224,71 @@ export type ClassCatalogKey = keyof typeof CLASS_CATALOG_RANGES;
 
 // @public
 export interface Conversation {
+    advice?: ConversationAdvice;
     // (undocumented)
     charId: string;
     declined?: number;
+    // (undocumented)
+    deferredLove?: LoveText & {
+        taken?: true;
+        later?: true;
+    };
     ex?: Record<string, ModSlice>;
     exTextBase?: {
         replyTo: string;
         summary: string | null;
         regenerable?: boolean;
     };
+    heldReply?: {
+        asleep?: true;
+        away?: TimeSlot;
+        afterClass?: {
+            date: number;
+            time: TimeSlot;
+            code: string;
+        };
+        afterCommitment?: {
+            date: number;
+            time: TimeSlot;
+        };
+        meetup?: {
+            date: number;
+            time: TimeSlot;
+            description: string;
+        };
+        until: {
+            date: number;
+            time: TimeSlot;
+        };
+        firstPlayerId: string;
+        messageIds: string[];
+        opened?: true;
+        blocked?: true;
+        summary?: string;
+    };
     // (undocumented)
     messages: ChatMessage[];
+    // (undocumented)
+    owedReply?: OwedReply;
     pendingHangout?: {
         description: string;
         dismissed?: boolean;
         occasionId?: string;
+        mine?: true;
+        followedUp?: true;
+        at?: {
+            date: number;
+            time: TimeSlot;
+        };
+    };
+    queuedMeetup?: {
+        date: number;
+        time: TimeSlot;
+        description: string;
+        from: {
+            date: number;
+            time: TimeSlot;
+        };
     };
     summary: string | null;
     turnedDown?: true;
@@ -261,6 +326,14 @@ export interface DeprecatedHook {
 }
 
 // @public
+export interface DesktopSurfaceBridge {
+    // (undocumented)
+    invoke<T>(method: string, ...args: unknown[]): Promise<T>;
+    // (undocumented)
+    on<T extends unknown[]>(method: string, listener: (...values: T) => void): () => void;
+}
+
+// @public
 export function dispositionOf(affection: number): Disposition;
 
 // @public
@@ -270,10 +343,16 @@ export const DORM_IDS: readonly ['elysium', 'lowrise_1', 'lowrise_2', 'lowrise_3
 export function dormLabel(dorm: DormId): string;
 
 // @public
+export const EMOTIONS: readonly Emotion[];
+
+// @public
 export function emptyFlags(): CharFlags;
 
 // @public
 export function fallbackHandleOf(firstName: string, lastName: string, rand?: () => number): string;
+
+// @public
+export function fillPronouns(template: string, gender: Gender, name?: string): string;
 
 // @public
 export function fullNameOf(char: {
@@ -295,6 +374,12 @@ export interface GameSave extends NativeGameSave {
     exReckoning?: ReckoningState;
     exStoryMemory?: StoryMemory;
 }
+
+// @public
+export type Gender = 'female' | 'male';
+
+// @public
+export function genderOf(c: Pick<Character, 'gender'> | null | undefined): Gender;
 
 // @public
 export const GLOBAL_TEXT_IDS: readonly ['persona.solo', 'persona.texting', 'persona.narration', 'persona.designer', 'newgame.classes.system', 'newgame.classes.additions', 'newgame.classes.instructions', 'newgame.profiles.system', 'newgame.profiles.additions', 'newgame.profiles.instructions', 'newgame.profiles.housing', 'newgame.profiles.freeTime', 'newgame.profiles.handle', 'newgame.profiles.springBreak', 'newgame.profiles.next.newcomers', 'newgame.profiles.next.housing', 'newgame.profiles.next.graduates', 'newgame.occasions.system', 'newgame.occasions.additions', 'newgame.occasions.instructions', 'newgame.occasions.fillers', 'newgame.occasions.gala', 'newgame.occasions.dance', 'newgame.occasions.careerFair', 'newgame.occasions.concert', 'newgame.secrets.system', 'newgame.secrets.additions', 'newgame.secrets.instructions', 'newgame.secrets.tiers'];
@@ -451,6 +536,102 @@ export const HOOKS: readonly [{
     readonly dispatch: readonly ["sceneReplyLanded"];
     readonly since: '0.7.0';
 }, {
+    readonly name: 'openingLook';
+    readonly side: 'renderer';
+    readonly kind: 'first';
+    readonly dispatch: readonly ["openingLook"];
+    readonly since: '0.8.0';
+}, {
+    readonly name: 'slotInterlude';
+    readonly side: 'renderer';
+    readonly kind: 'first';
+    readonly dispatch: readonly ["slotInterlude"];
+    readonly since: '0.8.0';
+}, {
+    readonly name: 'acceptLine';
+    readonly side: 'renderer';
+    readonly kind: 'first';
+    readonly dispatch: readonly ["acceptLine"];
+    readonly since: '0.8.0';
+}, {
+    readonly name: 'relaxLine';
+    readonly side: 'renderer';
+    readonly kind: 'first';
+    readonly dispatch: readonly ["relaxLine"];
+    readonly since: '0.8.0';
+}, {
+    readonly name: 'relaxRows';
+    readonly side: 'renderer';
+    readonly kind: 'add';
+    readonly dispatch: readonly ["relaxRows"];
+    readonly since: '0.8.0';
+}, {
+    readonly name: 'relaxLabel';
+    readonly side: 'renderer';
+    readonly kind: 'first';
+    readonly dispatch: readonly ["relaxLabel"];
+    readonly since: '0.8.0';
+}, {
+    readonly name: 'interludePreview';
+    readonly side: 'renderer';
+    readonly kind: 'first';
+    readonly dispatch: readonly ["interludePreview"];
+    readonly since: '0.8.0';
+}, {
+    readonly name: 'textWhileBusy';
+    readonly side: 'renderer';
+    readonly kind: 'any';
+    readonly dispatch: readonly ["textWhileBusy"];
+    readonly since: '0.8.0';
+}, {
+    readonly name: 'ownMeetupAsks';
+    readonly side: 'renderer';
+    readonly kind: 'any';
+    readonly dispatch: readonly ["ownMeetupAsks"];
+    readonly since: '0.8.0';
+}, {
+    readonly name: 'asleepNow';
+    readonly side: 'renderer';
+    readonly kind: 'any';
+    readonly dispatch: readonly ["asleepNow"];
+    readonly since: '0.8.0';
+}, {
+    readonly name: 'readReceipts';
+    readonly side: 'renderer';
+    readonly kind: 'any';
+    readonly dispatch: readonly ["readReceipts"];
+    readonly since: '0.8.0';
+}, {
+    readonly name: 'statusWords';
+    readonly side: 'renderer';
+    readonly kind: 'any';
+    readonly dispatch: readonly ["statusWords"];
+    readonly since: '0.8.0';
+}, {
+    readonly name: 'chatListLights';
+    readonly side: 'renderer';
+    readonly kind: 'any';
+    readonly dispatch: readonly ["chatListLights"];
+    readonly since: '0.8.0';
+}, {
+    readonly name: 'warnBeforeMeetup';
+    readonly side: 'renderer';
+    readonly kind: 'any';
+    readonly dispatch: readonly ["warnBeforeMeetup"];
+    readonly since: '0.8.0';
+}, {
+    readonly name: 'hangoutCheck';
+    readonly side: 'renderer';
+    readonly kind: 'any';
+    readonly dispatch: readonly ["hangoutCheck"];
+    readonly since: '0.8.0';
+}, {
+    readonly name: 'readerBooked';
+    readonly side: 'renderer';
+    readonly kind: 'any';
+    readonly dispatch: readonly ["readerBooked"];
+    readonly since: '0.8.0';
+}, {
     readonly name: 'sceneCut';
     readonly side: 'renderer';
     readonly kind: 'event';
@@ -480,6 +661,12 @@ export const HOOKS: readonly [{
     readonly kind: 'event';
     readonly dispatch: readonly ["gameEntered"];
     readonly since: '0.1.0';
+}, {
+    readonly name: 'keepSceneLedgerEntry';
+    readonly side: 'renderer';
+    readonly kind: 'any';
+    readonly dispatch: readonly ["filterSceneLedger"];
+    readonly since: '0.8.0';
 }, {
     readonly name: 'slotSettled';
     readonly side: 'renderer';
@@ -609,6 +796,13 @@ export const HOOKS: readonly [{
     readonly askedWhenOff: true;
     readonly since: '0.1.0';
 }, {
+    readonly name: 'optionControls';
+    readonly side: 'renderer';
+    readonly kind: 'add';
+    readonly dispatch: readonly ["optionControl"];
+    readonly askedWhenOff: true;
+    readonly since: '0.8.0';
+}, {
     readonly name: 'bunnyboardPage';
     readonly side: 'renderer';
     readonly kind: 'add';
@@ -632,6 +826,12 @@ export const HOOKS: readonly [{
     readonly kind: 'add';
     readonly dispatch: readonly ["gameModal", "setPanelOpener"];
     readonly since: '0.2.0';
+}, {
+    readonly name: 'readerPictureAction';
+    readonly side: 'renderer';
+    readonly kind: 'add';
+    readonly dispatch: readonly ["readerPictureActions"];
+    readonly since: '0.8.0';
 }, {
     readonly name: 'contactTab';
     readonly side: 'renderer';
@@ -662,6 +862,12 @@ export const HOOKS: readonly [{
     readonly kind: 'slot';
     readonly dispatch: readonly ['screenSlot'];
     readonly since: '0.1.0';
+}, {
+    readonly name: 'chatsHeader';
+    readonly side: 'renderer';
+    readonly kind: 'slot';
+    readonly dispatch: readonly ["screenSlot"];
+    readonly since: '0.8.0';
 }, {
     readonly name: 'conversationFoot';
     readonly side: 'renderer';
@@ -774,7 +980,38 @@ export interface ImagePromptParts {
 export function imageTypeOf(bytes: Uint8Array): 'image/png' | 'image/jpeg' | 'image/webp' | null;
 
 // @public
-export const KIT_APIS: readonly ['renderer:character', 'renderer:useCharacter', 'renderer:subscribeCharacter', 'renderer:characterInfo', 'renderer:useCharacterInfo', 'renderer:subscribeCharacterInfo', 'renderer:rosterIds', 'renderer:subscribeRosterIds', 'renderer:useRosterIds', 'renderer:conversation', 'renderer:useConversation', 'renderer:subscribeConversation', 'renderer:feed', 'renderer:useFeed', 'renderer:subscribeFeed', 'renderer:npcRelationships', 'renderer:useNpcRelationships', 'renderer:subscribeNpcRelationships', 'renderer:clock', 'renderer:useClock', 'renderer:subscribeClock', 'renderer:playerStats', 'renderer:usePlayerStats', 'renderer:subscribePlayerStats', 'renderer:playerProfilePicture', 'renderer:usePlayerProfilePicture', 'renderer:subscribePlayerProfilePicture', 'renderer:feedReadThrough', 'renderer:useFeedReadThrough', 'renderer:subscribeFeedReadThrough', 'renderer:sceneActive', 'renderer:useSceneActive', 'renderer:subscribeSceneActive', 'renderer:readerPromptText', 'renderer:useReaderPromptText', 'renderer:subscribeReaderPromptText', 'renderer:useProfileImageUrl', 'renderer:profileImageUrl', 'renderer:subscribeProfileImageUrl', 'shared:SAFE_CHAR_ID', 'shared:assertSafeCharId', 'shared:SAFE_NUMERIC_ID', 'shared:assertSafePlaythroughId', 'shared:appError', 'shared:imageTypeOf', 'shared:characterLoraOf', 'shared:DORM_IDS', 'shared:dormLabel', 'shared:LOCATIONS', 'shared:NARRATIVE_LOCATIONS', 'shared:customOutfitSlotsIn', 'shared:outfitTagsFor', 'shared:affectionFor', 'shared:dispositionOf', 'shared:dedupedMemoriesFor', 'shared:emptyFlags', 'shared:relationshipTagOf', 'shared:areNpcFriends', 'shared:npcFriendsOf', 'shared:npcPairOf', 'shared:zoneOf', 'shared:hashString', 'shared:seededRand', 'shared:fullNameOf', 'shared:slotFromId', 'shared:shownComments', 'shared:fallbackHandleOf', 'shared:rollPostLikes', 'renderer:invoke', 'shared:BACKUP_ZIP_LIMITS', 'shared:readerize', 'shared:DEFAULT_PLAYER_STATS', 'renderer:CloseIcon', 'renderer:HeartIcon', 'renderer:BunnyMark', 'renderer:EyeIcon', 'renderer:EyeOffIcon', 'renderer:formatNumericGameDate', 'renderer:formatShortGameDate', 'renderer:slotHalf', 'renderer:SETTING', 'renderer:hasTexted', 'renderer:isFeedContact', 'renderer:FEED_PAGE', 'renderer:newestFirst', 'renderer:FEED_EMOJI', 'renderer:FEED_EMOJI_BAG', 'renderer:FEED_HANDLE_BAG', 'renderer:FEED_HANDLE_POOL', 'main:extractZip', 'main:sniffImageFile', 'main:modOptionOn', 'main:modIsOn', 'main:renderComfyImage', 'shared:carryModFiles', 'shared:charKeyOf', 'shared:DEPRECATED_HOOKS', 'shared:globalSlotOf', 'shared:hasTrait', 'shared:HOOKS', 'shared:KIT_APIS', 'shared:KIT_VERSION', 'shared:MAX_TIER', 'shared:memoryStatusLine', 'shared:messageOf', 'shared:modById', 'shared:modOn', 'shared:optionKey', 'shared:optionOn', 'shared:pointsForTier', 'shared:READER_SPEAKER', 'shared:registerCharacterTrait', 'shared:registerImagePromptDraft', 'shared:registerPostCarry', 'shared:registerRomanceRequirement', 'shared:registerTermCarry', 'shared:registerTermFiles', 'shared:REMOVED_HOOKS', 'shared:sharedModOn', 'shared:assertSafeId', 'shared:blockText', 'shared:CLASS_CATALOG_RANGES', 'shared:DEFAULT_CLASS_CATALOG', 'shared:GLOBAL_TEXT_IDS', 'shared:PROMPT_PARTS', 'shared:SCENE_TEXT_IDS', 'shared:validateRecord', 'renderer:addMemory', 'renderer:addPostComments', 'renderer:boxParts', 'renderer:buildLabel', 'renderer:bunnybotSays', 'renderer:bunnyHop', 'renderer:cancelCalls', 'renderer:Card', 'renderer:CheckField', 'renderer:ChevronIcon', 'renderer:ConfirmModal', 'renderer:defaultBlockText', 'renderer:gameFacts', 'renderer:isNewGameBlock', 'renderer:PlusIcon', 'renderer:PROMPT_BLOCKS', 'renderer:showError', 'renderer:TextEditModal', 'renderer:useGameFacts', 'renderer:useScenePersona', 'renderer:completeStructured', 'renderer:currentRun', 'renderer:dealt', 'renderer:dropTransientLines', 'renderer:EmojiTool', 'renderer:fadeIn', 'renderer:fileLatePost', 'renderer:finishSlotActivity', 'renderer:gestures', 'renderer:isGraduationSlot', 'renderer:isOrientationSlot', 'renderer:lessNsfwText', 'renderer:lift', 'renderer:Lightbox', 'renderer:memoryLines', 'renderer:profileLines', 'renderer:relationshipLines', 'renderer:spaced', 'renderer:Locked', 'renderer:modIsOn', 'renderer:noNsfwImages', 'renderer:subscribeNoNsfwImages', 'renderer:useNoNsfwImages', 'renderer:imageApiConfigured', 'renderer:spriteUrl', 'renderer:subscribeImageApiConfigured', 'renderer:useImageApiConfigured', 'renderer:localImageSource', 'renderer:subscribeLocalImageSource', 'renderer:useLocalImageSource', 'renderer:canRenderLocalImages', 'renderer:subscribeCanRenderLocalImages', 'renderer:phoneOpen', 'renderer:viewingThread', 'renderer:subscribePhoneView', 'renderer:useViewingThread', 'renderer:drawFeedHandles', 'renderer:drawFeedEmoji', 'renderer:modOptionOn', 'renderer:modsOnLine', 'renderer:modState', 'renderer:noteIn', 'renderer:objectSchema', 'renderer:openPanel', 'renderer:ownsPostComments', 'renderer:panelUnderTab', 'renderer:PostCommentAction', 'renderer:PostCommentsView', 'renderer:PostPicture', 'renderer:postVisible', 'renderer:press', 'renderer:promptFields', 'renderer:promptLines', 'renderer:promptRequired', 'renderer:quietLift', 'renderer:quietPress', 'renderer:reachTurn', 'renderer:readerSaysInScene', 'renderer:recordField', 'renderer:registerHooks', 'renderer:retrySilently', 'renderer:rowLift', 'renderer:rowPress', 'renderer:runStale', 'renderer:safePoint', 'renderer:saveChanges', 'renderer:saveField', 'renderer:sayInScene', 'renderer:sceneField', 'renderer:SceneDivider', 'renderer:SelectField', 'renderer:SentText', 'renderer:slideInQuick', 'renderer:submitAction', 'renderer:takeTurnFromReply', 'renderer:TextField', 'renderer:TitleTab', 'renderer:toggleFeedLike', 'renderer:toggleLift', 'renderer:TurnField', 'renderer:typingDot', 'renderer:useBareMessage', 'renderer:useDismissLayer', 'renderer:useEmojiTool', 'renderer:useLessNsfwText', 'renderer:useModalShell', 'renderer:useModOn', 'renderer:useModOption', 'renderer:useSafePoint', 'renderer:useSceneInput', 'renderer:useSfxGain', 'renderer:veilIn', 'renderer:writeModField', 'renderer:writeModFields', 'main:backupPart', 'main:characterTransferPart', 'main:modDataPath', 'main:registerComfyLaunchEnvironment', 'main:registerFinalRequest', 'main:registerRequestSender', 'main:readJsonFile', 'main:requiredBackupPart', 'main:writeAtomicBytes', 'main:writeAtomicJson'];
+export interface JobDef {
+    blurb: string;
+    // (undocumented)
+    boss: {
+        name: string;
+        title: string;
+        emoji: string;
+    };
+    closesWithUniversity?: true;
+    description: string;
+    duty: string;
+    employer: string;
+    gains: readonly ShiftGain[];
+    hours: readonly ShiftSlot[];
+    id: string;
+    locationId: string;
+    messages: Record<CoreJobMessageKind, string> & {
+        holiday?: string;
+        summer?: string;
+        winter?: string;
+    };
+    neutralMessages?: Partial<Record<CoreJobMessageKind, string>>;
+    pay: number;
+    requires: Partial<Record<StatKey, StatTier>>;
+    requiresSkills?: readonly JobSkillRequirement[];
+    // (undocumented)
+    title: string;
+    workplaceKey: string;
+}
+
+// @public
+export const KIT_APIS: readonly ['renderer:character', 'renderer:useCharacter', 'renderer:subscribeCharacter', 'renderer:characterInfo', 'renderer:useCharacterInfo', 'renderer:subscribeCharacterInfo', 'renderer:rosterIds', 'renderer:subscribeRosterIds', 'renderer:useRosterIds', 'renderer:conversation', 'renderer:useConversation', 'renderer:subscribeConversation', 'renderer:feed', 'renderer:useFeed', 'renderer:subscribeFeed', 'renderer:npcRelationships', 'renderer:useNpcRelationships', 'renderer:subscribeNpcRelationships', 'renderer:clock', 'renderer:chatClock', 'renderer:readerCommitment', 'renderer:useClock', 'renderer:subscribeClock', 'renderer:playerStats', 'renderer:usePlayerStats', 'renderer:subscribePlayerStats', 'renderer:playerProfilePicture', 'renderer:usePlayerProfilePicture', 'renderer:subscribePlayerProfilePicture', 'renderer:feedReadThrough', 'renderer:useFeedReadThrough', 'renderer:subscribeFeedReadThrough', 'renderer:sceneActive', 'renderer:useSceneActive', 'renderer:subscribeSceneActive', 'renderer:readerPromptText', 'renderer:useReaderPromptText', 'renderer:subscribeReaderPromptText', 'renderer:useProfileImageUrl', 'renderer:profileImageUrl', 'renderer:subscribeProfileImageUrl', 'renderer:scene', 'renderer:useScene', 'renderer:subscribeScene', 'renderer:holdTurn', 'renderer:setSceneSuggestionsPaused', 'renderer:sceneSuggestionsPaused', 'renderer:useSceneSuggestionsPaused', 'renderer:subscribeSceneSuggestionsPaused', 'shared:SAFE_CHAR_ID', 'shared:assertSafeCharId', 'shared:SAFE_NUMERIC_ID', 'shared:assertSafePlaythroughId', 'shared:appError', 'shared:imageTypeOf', 'shared:characterLoraOf', 'shared:DORM_IDS', 'shared:dormLabel', 'shared:EMOTIONS', 'shared:LOCATIONS', 'shared:NARRATIVE_LOCATIONS', 'shared:customOutfitSlotsIn', 'shared:outfitTagsFor', 'shared:affectionFor', 'shared:dispositionOf', 'shared:dedupedMemoriesFor', 'shared:emptyFlags', 'shared:relationshipTagOf', 'shared:areNpcFriends', 'shared:npcFriendsOf', 'shared:npcPairOf', 'shared:zoneOf', 'shared:hashString', 'shared:seededRand', 'shared:threadStartedBy', 'shared:messageShown', 'shared:shownMessages', 'shared:fullNameOf', 'shared:slotFromId', 'shared:shownComments', 'shared:fallbackHandleOf', 'shared:rollPostLikes', 'renderer:invoke', 'shared:BACKUP_ZIP_LIMITS', 'shared:readerWordsOf', 'shared:fillPronouns', 'shared:genderOf', 'shared:PRONOUNS', 'shared:pronounsOf', 'shared:pronounTag', 'shared:readerGenderOf', 'shared:readerize', 'shared:DEFAULT_PLAYER_STATS', 'renderer:CloseIcon', 'renderer:HeartIcon', 'renderer:BunnyMark', 'renderer:EyeIcon', 'renderer:EyeOffIcon', 'renderer:formatNumericGameDate', 'renderer:formatShortGameDate', 'renderer:slotHalf', 'renderer:SETTING', 'renderer:hasTexted', 'renderer:isFeedContact', 'renderer:FEED_PAGE', 'renderer:newestFirst', 'renderer:FEED_EMOJI', 'renderer:FEED_EMOJI_BAG', 'renderer:FEED_HANDLE_BAG', 'renderer:FEED_HANDLE_POOL', 'main:extractZip', 'main:sniffImageFile', 'main:modOptionOn', 'main:modIsOn', 'main:completeModStructured', 'main:createDesktopSurface', 'main:hasExpressionArt', 'main:renderComfyImage', 'shared:carryModFiles', 'shared:charKeyOf', 'shared:DEPRECATED_HOOKS', 'shared:globalSlotOf', 'shared:hasTrait', 'shared:HOOKS', 'shared:KIT_APIS', 'shared:KIT_VERSION', 'shared:MAX_TIER', 'shared:memoryStatusLine', 'shared:messageOf', 'shared:modById', 'shared:modOn', 'shared:optionKey', 'shared:optionOn', 'shared:pointsForTier', 'shared:READER_SPEAKER', 'shared:registerCharacterTrait', 'shared:registerImagePromptDraft', 'shared:registerPostCarry', 'shared:registerRomanceRequirement', 'shared:registerTermCarry', 'shared:registerTermFiles', 'shared:REMOVED_HOOKS', 'shared:sharedModOn', 'shared:assertSafeId', 'shared:blockText', 'shared:CLASS_CATALOG_RANGES', 'shared:DEFAULT_CLASS_CATALOG', 'shared:GLOBAL_TEXT_IDS', 'shared:PROMPT_PARTS', 'shared:SCENE_TEXT_IDS', 'shared:validateRecord', 'renderer:addMemory', 'renderer:addPostComments', 'renderer:boxParts', 'renderer:buildLabel', 'renderer:bunnybotSays', 'renderer:bunnyHop', 'renderer:cancelCalls', 'renderer:Card', 'renderer:CheckField', 'renderer:ChevronIcon', 'renderer:ConfirmModal', 'renderer:defaultBlockText', 'renderer:gameFacts', 'renderer:interludeNow', 'renderer:isNewGameBlock', 'renderer:PlusIcon', 'renderer:PROMPT_BLOCKS', 'renderer:showError', 'renderer:TextEditModal', 'renderer:useGameFacts', 'renderer:useScenePersona', 'renderer:completeStructured', 'renderer:currentRun', 'renderer:dealt', 'renderer:dropTransientLines', 'renderer:EmojiTool', 'renderer:fadeIn', 'renderer:fileLatePost', 'renderer:sendLateText', 'renderer:finishSlotActivity', 'renderer:gestures', 'renderer:isGraduationSlot', 'renderer:isOrientationSlot', 'renderer:lessNsfwText', 'renderer:lift', 'renderer:Lightbox', 'renderer:memoryLines', 'renderer:profileLines', 'renderer:relationshipLines', 'renderer:spaced', 'renderer:Locked', 'renderer:modIsOn', 'renderer:noNsfwImages', 'renderer:subscribeNoNsfwImages', 'renderer:useNoNsfwImages', 'renderer:imageApiConfigured', 'renderer:spriteUrl', 'renderer:profileUrl', 'renderer:useSpriteVersion', 'renderer:subscribeImageApiConfigured', 'renderer:useImageApiConfigured', 'renderer:localImageSource', 'renderer:subscribeLocalImageSource', 'renderer:useLocalImageSource', 'renderer:canRenderLocalImages', 'renderer:subscribeCanRenderLocalImages', 'renderer:phoneOpen', 'renderer:viewingThread', 'renderer:subscribePhoneView', 'renderer:useViewingThread', 'renderer:drawFeedHandles', 'renderer:drawFeedEmoji', 'renderer:modOptionOn', 'renderer:modsOnLine', 'renderer:modState', 'renderer:noteIn', 'renderer:noteInThread', 'renderer:objectSchema', 'renderer:openPanel', 'renderer:ownsPostComments', 'renderer:panelUnderTab', 'renderer:PostCommentAction', 'renderer:PostCommentsView', 'renderer:PostPicture', 'renderer:postVisible', 'renderer:press', 'renderer:promptFields', 'renderer:promptLines', 'renderer:promptRequired', 'renderer:quietLift', 'renderer:quietPress', 'renderer:reachTurn', 'renderer:readerSaysInScene', 'renderer:recordField', 'renderer:registerHooks', 'renderer:retrySilently', 'renderer:rowLift', 'renderer:rowPress', 'renderer:runStale', 'renderer:safePoint', 'renderer:saveChanges', 'renderer:saveField', 'renderer:canInviteToScene', 'renderer:canRecordSceneTurn', 'renderer:freeForInvitation', 'renderer:hasDesktopSurfaces', 'renderer:openSceneExchange', 'renderer:sceneExchangeContext', 'renderer:startInvitedScene', 'renderer:subscribeInvitations', 'renderer:subscribeSceneTurns', 'renderer:sayInScene', 'renderer:sceneField', 'renderer:SceneDivider', 'renderer:SelectField', 'renderer:SentText', 'renderer:slideInQuick', 'renderer:submitAction', 'renderer:takeTurnFromReply', 'renderer:TextField', 'renderer:TitleTab', 'renderer:toggleFeedLike', 'renderer:toggleLift', 'renderer:TurnField', 'renderer:typingDot', 'renderer:useBareMessage', 'renderer:useDismissLayer', 'renderer:useEmojiTool', 'renderer:useLessNsfwText', 'renderer:useModalShell', 'renderer:useModOn', 'renderer:useModOption', 'renderer:useSafePoint', 'renderer:useSceneInput', 'renderer:useSfxGain', 'renderer:veilIn', 'renderer:writeModField', 'renderer:writeModFields', 'main:backupPart', 'main:characterTransferPart', 'main:comfyModelFiles', 'main:comfyNodePackState', 'main:installComfyNodePack', 'main:modDataPath', 'main:registerComfyLaunchEnvironment', 'main:registerComfyNodePack', 'main:registerFinalRequest', 'main:registerRequestSender', 'main:readJsonFile', 'main:requiredBackupPart', 'main:writeAtomicBytes', 'main:writeAtomicJson'];
 
 // @public
 export const KIT_VERSION = "0.7.0";
@@ -802,6 +1039,7 @@ export interface LedgerResponse {
         charKey: string;
         type: MemoryType;
         desc: string;
+        youDesc?: string;
     }>;
     plans?: Array<{
         slot: number;
@@ -816,11 +1054,24 @@ export interface LedgerResponse {
         charKey: string;
         type: MemoryType;
         desc: string;
+        youDesc?: string;
     }>;
 }
 
 // @public
 export type LedgerStats = Partial<Record<StatKey, boolean>>;
+
+// @public
+export interface LocationDef {
+    blurb: string;
+    closesWithUniversity?: true;
+    hours?: readonly ShiftSlot[];
+    icon: string;
+    id: string;
+    label: string;
+    onCampus?: true;
+    outdoors?: true;
+}
 
 // @public
 export const LOCATIONS: readonly LocationDef[];
@@ -829,13 +1080,16 @@ export const LOCATIONS: readonly LocationDef[];
 export const MAX_TIER: StatTier;
 
 // @public
-export function memoryStatusLine(name: string, entry: Pick<CharMemory, 'type' | 'desc'>): SceneLine;
+export function memoryStatusLine(name: string, entry: SpokenMemory, readerName?: string, holder?: Gender, reader?: ReaderPronouns): SceneLine;
 
 // @public
 export type MemoryType = 'liked' | 'disliked' | 'loved' | 'hated';
 
 // @public
 export function messageOf(err: unknown): string;
+
+// @public
+export function messageShown(message: Pick<ChatMessage, 'date' | 'time' | 'late' | 'afterNight'>, clock: ChatClock): boolean;
 
 // @public (undocumented)
 export function modById(id: string, mods?: readonly ModDef[]): ModDef | undefined;
@@ -850,6 +1104,7 @@ export interface ModDef {
     author: string;
     blurb: string;
     defaultOn: boolean;
+    game?: string;
     hooks?: readonly string[];
     id: string;
     library?: boolean;
@@ -915,6 +1170,9 @@ export interface ModSlice {
 }
 
 // @public
+export type ModSpec = Omit<Manifest, 'manifest' | 'author' | 'version' | 'source' | 'kit' | 'hooks' | 'main'>;
+
+// @public
 export interface ModSwitches {
     on: Record<string, boolean>;
     options: Record<string, boolean>;
@@ -927,6 +1185,7 @@ export const NARRATIVE_LOCATIONS: readonly LocationDef[];
 export interface NativeGameSave {
     addedClasses: Record<string, AddedClass>;
     bio?: string;
+    breakupsOwed?: BreakupOwed[];
     bunnyboard: BunnyboardState;
     // (undocumented)
     bunnybotContactIntroSent: boolean;
@@ -942,6 +1201,11 @@ export interface NativeGameSave {
     // (undocumented)
     bunnyshopUnlocked: boolean;
     charInfo: Record<string, CharState>;
+    chatShownThrough?: {
+        date: number;
+        time: TimeSlot;
+        night?: true;
+    };
     classRecords: Record<string, ClassRecord>;
     date: number;
     droppedClasses: Record<string, DroppedClass>;
@@ -956,6 +1220,12 @@ export interface NativeGameSave {
     formerJobs?: Record<string, FormerJob>;
     gradesStanding: 'good' | 'bad' | null;
     graduationSeen: boolean;
+    heldNight?: {
+        date: number;
+        time: TimeSlot;
+    };
+    heldNightLedger?: BankedTextLedger;
+    heldNightOpening?: DeferredOpeningNotes;
     history: GameHistory;
     homecomingVisitor?: string;
     inventory: OwnedItem[];
@@ -968,11 +1238,14 @@ export interface NativeGameSave {
     } | null;
     midtermStandingDone: boolean;
     money: number;
+    morningOpening?: SlotOpening;
+    npcCouples?: NpcCouple[];
     npcFriendships?: NpcFriendship[];
     npcOverlay: NpcSlotOverlay | null;
     npcRelationships: NpcRelationshipMap;
     occasionsDeclined?: string[];
     outingSlots: Record<string, number>;
+    pendingTransfers?: PendingTransfer[];
     playerSchedule: Record<number, string>;
     playthroughId: string;
     readerCold?: ColdCase;
@@ -982,6 +1255,7 @@ export interface NativeGameSave {
     saveId: string;
     scene: SceneState | null;
     sceneEventsFired?: SceneEventsFired;
+    scenesSinceRedraft?: number;
     // (undocumented)
     schemaVersion: 13;
     semester?: string;
@@ -993,6 +1267,7 @@ export interface NativeGameSave {
     // (undocumented)
     time: TimeSlot;
     transcript?: Transcript;
+    transfers?: Transfer[];
     venusJobIntroSent: boolean;
     venusThrough: number;
     weekendOutings: Record<string, number>;
@@ -1038,7 +1313,9 @@ export interface PlaythroughRecord extends ModPlaythroughFields {
     playerFirstName: string;
     // (undocumented)
     playerLastName: string;
+    playerPronouns?: ReaderPronouns;
     profiles: Record<string, CharProfile>;
+    romance?: RomanceSetting;
     // (undocumented)
     schemaVersion: 3;
     semesters?: Record<string, SemesterRecord>;
@@ -1072,7 +1349,7 @@ export interface ProjectSession {
 }
 
 // @public
-export const PROMPT_PARTS: readonly ['persona', 'jsonRules', 'setting', 'reader', 'cast', 'now', 'class', 'lorebook', 'modLines', 'storySoFar', 'sceneSoFar', 'yourTurn'];
+export const PROMPT_PARTS: readonly ['persona', 'jsonRules', 'setting', 'reader', 'cast', 'now', 'sceneRules', 'class', 'lorebook', 'modLines', 'storySoFar', 'sceneSoFar', 'yourTurn'];
 
 // @public
 export type PromptEdit = {
@@ -1114,10 +1391,76 @@ export interface PromptPart {
 export type PromptPartId = (typeof PROMPT_PARTS)[number];
 
 // @public
+export const PRONOUNS: Readonly<Record<Gender, Pronouns>>;
+
+// @public
+export interface Pronouns {
+    noun: string;
+    partner: string;
+    // (undocumented)
+    Their: string;
+    // (undocumented)
+    their: string;
+    // (undocumented)
+    Theirs: string;
+    // (undocumented)
+    theirs: string;
+    // (undocumented)
+    Them: string;
+    // (undocumented)
+    them: string;
+    // (undocumented)
+    Themself: string;
+    // (undocumented)
+    themself: string;
+    // (undocumented)
+    They: string;
+    // (undocumented)
+    they: string;
+}
+
+// @public
+export function pronounsOf(c: Pick<Character, 'gender'> | null | undefined): Pronouns;
+
+// @public
+export function pronounTag(gender: Gender): string;
+
+// @public
 export const READER_SPEAKER = "reader";
 
 // @public
-export function readerize(text: string): string;
+export function readerGenderOf(reader: ReaderPronouns): Gender | null;
+
+// @public
+export function readerize(text: string, holder?: Gender, reader?: ReaderPronouns): string;
+
+// @public
+export type ReaderPronouns = 'he' | 'she' | 'they';
+
+// @public
+export interface ReaderWords {
+    // (undocumented)
+    He: string;
+    // (undocumented)
+    he: string;
+    // (undocumented)
+    hers: string;
+    // (undocumented)
+    Him: string;
+    // (undocumented)
+    him: string;
+    // (undocumented)
+    himself: string;
+    // (undocumented)
+    His: string;
+    // (undocumented)
+    his: string;
+    // (undocumented)
+    list: string;
+}
+
+// @public
+export function readerWordsOf(reader: ReaderPronouns, beside?: Gender): ReaderWords;
 
 // @public
 export function registerCharacterTrait(modId: string, definition: CharacterTraitDefinition): () => void;
@@ -1209,6 +1552,9 @@ export function sharedModOn(modId: string): boolean;
 export function shownComments(comments: readonly PostComment[] | undefined, date: number, time: TimeSlot): PostComment[];
 
 // @public
+export function shownMessages<T extends Pick<ChatMessage, 'date' | 'time' | 'late' | 'afterNight'>>(messages: readonly T[], clock: ChatClock): readonly T[];
+
+// @public
 export interface SlotActivity extends SlotActivityOffer {
     closed?: true;
     // (undocumented)
@@ -1291,6 +1637,7 @@ export interface StructuredRequest {
     images?: ReferenceImage[];
     kind?: PromptKind;
     logFrom?: number;
+    maxOutputTokens?: number;
     minThinking?: ThinkingLevel;
     modTags?: Record<string, unknown>;
     parts?: PromptPart[];
@@ -1302,6 +1649,7 @@ export interface StructuredRequest {
     storyMemory?: StoryRecallRequest;
     // (undocumented)
     system: string;
+    thinking?: ThinkingRow | ThinkingLevel;
     // (undocumented)
     user: string;
 }
@@ -1338,8 +1686,12 @@ export interface TextEditSet {
 export interface TextingResponse {
     blocked?: boolean;
     messages: string[];
+    outgoingPhotoDescription?: string;
     summary?: string;
 }
+
+// @public
+export function threadStartedBy(messages: readonly ChatMessage[], date: number, time: TimeSlot): 'reader' | 'her';
 
 // @public
 export type TimeSlot = 0 | 1;

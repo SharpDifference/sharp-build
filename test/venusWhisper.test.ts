@@ -65,7 +65,7 @@ describe('newsletter identity and semester continuity', () => {
     expect(whisperPeople({ ...game(), chars: [], characters: {}, charInfo: {} }).map(p => p.id)).toEqual(['a', 'b'])
     expect(second.exVenusWhisper?.issues[0].comments[0].id).toBe('c')
     expect(saved.exVenusWhisper).toEqual(before)
-    expect(whisperRecall(second.exVenusWhisper, 2, 0, ['b'])).toEqual([])
+    expect(whisperRecall(second.exVenusWhisper, 2, 0, ['b']).join(' ')).toContain('archived')
     const record = playthroughRecord({ chars: ['b'] })
     game().loadSave({ ...game().toGameSave(), exVenusWhisper: second.exVenusWhisper } as GameSave, record, game().characters)
     expect(game().toGameSave().exVenusWhisper).toEqual(second.exVenusWhisper)
@@ -95,7 +95,9 @@ describe('newsletter identity and semester continuity', () => {
     expect(user).not.toHaveProperty('author')
     expect(user).not.toHaveProperty('temperament')
     expect(user.profiles.every((p: object) => !('known' in p))).toBe(true)
-    expect(() => validateWhisperComments({ comments: people.map(p => ({ speaker: p.id, text: "I'm the anonymous author." })) }, people)).toThrow()
+    for (const text of ["I'm the anonymous author.", "I'm Harewood.", "I'm Lady Harewood."]) {
+      expect(() => validateWhisperComments({ comments: people.map(p => ({ speaker: p.id, text })) }, people)).toThrow()
+    }
     expect(() => validateWhisperComments({ comments: people.map(() => ({ speaker: 'outsider', text: 'Hi.' })) }, people)).toThrow()
     expect(whisperMentions('@sarah hi @minaret', people)).toEqual(['a'])
   })
@@ -155,7 +157,7 @@ describe('public evidence and stable writes', () => {
     expect(recall).not.toContain('Sarah is warm')
     expect(recall.length).toBeLessThan(7200)
     expect(whisperRecall(game().exVenusWhisper, 0, 6, ['a'])).toEqual([])
-    expect(whisperRecall(game().exVenusWhisper, 0, 10, ['a'])).toEqual([])
+    expect(whisperRecall(game().exVenusWhisper, 0, 10, ['a']).join(' ')).toContain('An unlikely team')
     expect(whisperRecall(game().exVenusWhisper, 0, 7, ['unrelated'])).toEqual([])
   })
 

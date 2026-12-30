@@ -21,6 +21,7 @@ import {
   quietLift,
   quietPress,
   rowPress,
+  sceneExchangeContext,
   TextEditModal,
   TitleTab,
   toggleLift,
@@ -142,7 +143,7 @@ const GAME_ROWS: Record<GameMarker, { word: string; hint: string }> = {
   },
   jsonRules: {
     word: 'Game: reply rules',
-    hint: 'The shape every reply must take, and the backgrounds, outfits and CGs it may name. Always sent.'
+    hint: 'The shape every reply must take, and the backgrounds it may name. Always sent.'
   },
   setting: { word: 'Game: setting', hint: 'The world every scene is set in: Venus University and the city of Veridan.' },
   reader: { word: 'Game: the reader', hint: 'Who the reader is, and his timetable.' },
@@ -153,6 +154,10 @@ const GAME_ROWS: Record<GameMarker, { word: string; hint: string }> = {
   now: {
     word: 'Game: date and time',
     hint: 'The date, the hour and the weather, the background, and who is on screen in what.'
+  },
+  sceneRules: {
+    word: 'Game: reply rules for this scene',
+    hint: "The outfits and CGs this scene's cast may be shown in. Always sent when they have any."
   },
   class: {
     word: 'Game: class',
@@ -803,7 +808,9 @@ export function PromptStudioModal({ theme, onClose }: PromptStudioModalProps): J
     )
   }
 
-  const textDefault = textEdit ? defaultBlockText(textEdit.id, { lessNsfwText, scenePersona }) : ''
+  const textDefault = textEdit ? defaultBlockText(textEdit.id, {
+    lessNsfwText, scenePersona, readerPronouns: sceneExchangeContext().scene.readerPronouns
+  }) : ''
   const varName = varEdit !== null && varEdit in presetVars ? varEdit : null
   const partText = partShown ? lastSceneRequest?.parts?.find((part) => part.id === partShown)?.text : undefined
 

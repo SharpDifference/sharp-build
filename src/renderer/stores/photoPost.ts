@@ -1,17 +1,24 @@
+import { genderOf } from '../../shared/photoGender'
+import { postPhoto } from './photoRecords'
+import { photoInvoke } from './photoInvoke'
 import { redrawPhoto, RENDER_PATIENCE_MS } from './photoRedraw'
 import { allowedPostTier, settlePhoto, type PhotoTier } from '../../shared/photoGate'
-import type { ChatPhoto, PhotoRenderOptions } from '../../shared/photoTypes'
-import type { SocialPost } from '@vx/modkit/shared'
-import { useGameStore } from './gameStore'
+import { photoCompanionIds, type ChatPhoto, type PhotoRenderOptions } from '../../shared/photoTypes'
+import { photoPersonLabels, scenePhotoText, withoutPersonParts } from '../../shared/photoPrompt'
+import { SCENE_READER_KEY, sceneReaderPerson, type ScenePhotoShot } from '../../shared/photoScene'
+import { describedPhotoTier } from '../../shared/photoGate'
+import { photoPeople } from '../../shared/photoDuo'
+import type { Character, SocialPost } from '@vx/modkit/shared'
+import { photoGame } from './photoGame'
 import {
   canSendPhotos,
   photoNamesInSave,
   savePhotoState,
-  savePhotoStateAwaitable,
   setFeedPostPhoto
 } from './localPhotoStore'
 import { noNsfwImages } from '@vx/modkit/renderer'
-import { renderPhoto } from './photoWebp'
+import { photoCompanion } from './photoPeople'
+import { feedOutfits, renderPhoto } from './photoWebp'
 
 /**
  * The picture on a post on her feed.
@@ -34,12 +41,30 @@ import { renderPhoto } from './photoWebp'
  * What a post's picture is allowed to be, read off the caption she wrote rather than a flag
  * beside it, and capped by the one rule a public feed has.
  */
-function settlePostPhoto(image: string | undefined): { tier: PhotoTier; scene: string } | null {
+function settlePostPhoto(
+  image: string | undefined,
+  charId: string,
+  companions: readonly Pick<Character, 'gender'>[],
+  stated?: PhotoTier
+): { tier: PhotoTier; scene: string } | null {
   const scene = image?.trim()
   if (!scene || !canSendPhotos()) return null
 
   const allowed = allowedPostTier(noNsfwImages())
-  const verdict = settlePhoto({ sendPhoto: true, photoPrompt: scene, allowed })
+  const game = photoGame()
+  const character = game.characters[charId]
+  if (!character) return null
+  const genders = companions.map(genderOf)
+  const gender = genderOf(character)
+  const companionGender = genders.find(other => other !== gender) ?? genders[0]
+  const verdict = settlePhoto({
+    sendPhoto: true,
+    photoPrompt: scene,
+    allowed,
+    stated,
+    gender,
+    ...(companionGender ? { companionGender } : {})
+  })
   if (!verdict.send) {
     if (verdict.note) console.log(`[feed] no picture on a post: ${verdict.note}`)
     return null
@@ -49,29 +74,39 @@ function settlePostPhoto(image: string | undefined): { tier: PhotoTier; scene: s
 
 /** The name the post's picture will land under, settled before the post is filed. */
 async function reservePostPhotoName(charId: string): Promise<string | null> {
-  const game = useGameStore.getState()
+  const game = photoGame()
   const character = game.characters[charId]
   if (!character || !game.playthroughId) return null
-  const result = await window.api.photo.reserveName(
+  const result = await photoInvoke('reserveName', [
     game.playthroughId,
     character,
-    'bunnyboard',
     photoNamesInSave(charId)
-  )
+  ])
   if (result.ok) return result.data
   console.warn(`[feed] no name for a post's picture: ${result.error.code}`, result.error.message)
   return null
 }
 
 /** What a picture of two may show past everyday clothes. */
-const SWIMWEAR = /\b(swim\w*|bikini\w*)/i
+const SWIMWEAR = /\b(swim\w*|bikini\w*)/gi
+
+/**
+ * Whether words stay within a feed picture of others: everyday clothes, or swimwear and nothing
+ * else past them. Swimwear named beside something more revealing does not excuse it.
+ */
+function withinFeedLimit(text: string, gender: ReturnType<typeof genderOf>): boolean {
+  const tier = describedPhotoTier(text, gender)
+  if (tier === 'everyday') return true
+  if (tier === 'explicit' || !text.match(SWIMWEAR)) return false
+  return describedPhotoTier(text.replace(SWIMWEAR, ''), gender) === 'everyday'
+}
 
 /** A picture a post has settled on and reserved a name for, waiting on the post it belongs to. */
 export interface PreparedPostPhoto {
   shot: { tier: PhotoTier; scene: string }
   file: string
-  /** The friend beside her in it, by charId. */
-  with?: string
+  companions?: string[]
+  sceneShot?: ScenePhotoShot
 }
 
 /**
@@ -88,18 +123,55 @@ export interface PreparedPostPhoto {
 export async function preparePostPhoto(
   charId: string,
   image: string | undefined,
-  // The friend beside her in a group photo, by charId; the scene they shared settled it.
-  friendId?: string
+  companionIds: readonly string[] = []
 ): Promise<PreparedPostPhoto | null> {
-  const shot = settlePostPhoto(image)
+  const shot = settlePostPhoto(image, charId, photoPeople(companionIds, id => photoGame().characters[id]))
   if (!shot) return null
+  const game = photoGame()
+  const poster = game.characters[charId]
+  const companions = companionIds.filter(id => game.characters[id])
+  if (poster && companions.length) {
+    // The poster may be suggestive; a friend is shown only in everyday clothes or swimwear. Her
+    // part of the words is everything but the poster's own, and words that show her past that
+    // go up without a picture rather than drawn without her against their own description.
+    const people = [poster, ...companions.map(id => game.characters[id])]
+    const [own, ...others] = photoPersonLabels(people)
+    const rest = withoutPersonParts(shot.scene, own, others)
+    const friends = people.slice(1).map(genderOf)
+    if (friends.some(gender => !withinFeedLimit(rest, gender))) {
+      console.log('[photo] a picture showing a friend past everyday clothes goes up as words')
+      return null
+    }
+  }
   const file = await reservePostPhotoName(charId)
   if (!file) return null
-  // A friend is in it only in everyday clothes or swimwear: past that is hers alone to post.
-  const dressed = shot.tier === 'everyday' || (shot.tier === 'suggestive' && SWIMWEAR.test(shot.scene))
-  const friend = friendId && dressed ? useGameStore.getState().characters[friendId] : undefined
-  if (friendId && !friend) console.log('[photo] the friend is left out of a picture past everyday clothes')
-  return { shot, file, ...(friend ? { with: friend.charId } : {}) }
+  return { shot, file, ...(companions.length ? { companions } : {}) }
+}
+
+/** A scene answer is all or nothing when its public picture cannot be made. */
+export async function prepareScenePostPhoto(
+  poster: Character, sceneShot: ScenePhotoShot
+): Promise<PreparedPostPhoto | null> {
+  // Everyone in it but the poster, who may have taken it of the others.
+  const companions = sceneShot.people.map(person => person.key).filter(id => id !== poster.charId)
+  const game = photoGame()
+  const people = photoPeople(companions, id => id === SCENE_READER_KEY && sceneShot.reader
+    ? sceneReaderPerson(sceneShot.reader) : game.characters[id])
+  if (people.length !== companions.length) return null
+  const pictured = sceneShot.people.some(person => person.key === poster.charId) ? [poster, ...people] : people
+  const scene = scenePhotoText(sceneShot, pictured)
+  // Each action is held to the feed's limit too: an SDXL half draws its own action, which the
+  // shared words below may not carry.
+  if (sceneShot.people.some(({ key, description }) =>
+    !withinFeedLimit(description, genderOf(pictured.find(person => person.charId === key)))
+  )) return null
+  // The reader is no character, so the people already read stand in for the keys.
+  sceneShot = feedOutfits(sceneShot)
+  const swim = sceneShot.people.some(person => person.outfit === 'swim')
+  const shot = settlePostPhoto(scene, poster.charId, people, swim ? 'suggestive' : 'everyday')
+  if (!shot || (shot.tier !== 'everyday' && !withinFeedLimit(scene, genderOf(poster)))) return null
+  const file = await reservePostPhotoName(poster.charId)
+  return file ? { shot, file, companions, sceneShot } : null
 }
 
 export { RENDER_PATIENCE_MS } from './photoRedraw'
@@ -116,22 +188,20 @@ let nudgeOf: ((charId: string) => void) | null = null
  * something, in this slot or a later one.
  */
 export function holdPostPhoto(
-  charId: string,
+  _charId: string,
   written: SocialPost,
   prepared: PreparedPostPhoto,
   nudge: (charId: string) => void
-): void {
+): SocialPost {
   nudgeOf = nudge
   const { tier, scene } = prepared.shot
-  useGameStore.getState().appendFeedPost(charId, {
-    ...written,
-    photo: {
-      tier,
-      scene,
-      file: prepared.file,
-      held: true,
-      ...(prepared.with ? { with: prepared.with } : {})
-    }
+  return postPhoto.with(written, {
+    tier,
+    scene,
+    file: prepared.file,
+    held: true,
+    ...(prepared.sceneShot ? { sceneShot: prepared.sceneShot } : {}),
+    ...(prepared.companions ? { companions: prepared.companions } : {})
   })
 }
 
@@ -140,7 +210,7 @@ export function holdPostPhoto(
  * until its render answers, however late — a timed-out post is out, but its picture may still
  * be on its way, and a second render of the same name would race it.
  */
-const drawing = new Set<string>()
+const drawing = new Map<string, { run: object; done: Promise<void> }>()
 
 /**
  * The renders already started, as one chain: each waits for the one before it (or for its
@@ -157,8 +227,8 @@ function keyOf(playthroughId: string, postId: string): string {
 
 /** One post's picture as it stands, or null where the post or its picture has gone. */
 function photoOf(charId: string, postId: string): ChatPhoto | null {
-  const post = useGameStore.getState().charInfo[charId]?.feed?.find((one) => one.id === postId)
-  return post?.photo ?? null
+  const post = photoGame().charInfo[charId]?.feed?.find((one) => one.id === postId)
+  return post ? postPhoto.read(post) : null
 }
 
 /**
@@ -168,9 +238,15 @@ function photoOf(charId: string, postId: string): ChatPhoto | null {
 function settle(charId: string, postId: string, photo: ChatPhoto): void {
   const before = photoOf(charId, postId)
   if (!before) return
-  setFeedPostPhoto(charId, postId, before.held ? { ...photo, outAt: Date.now() } : photo)
+  const outAt = before.outAt ?? (before.held ? Date.now() : undefined)
+  const changed = setFeedPostPhoto(
+    charId,
+    postId,
+    outAt === undefined ? photo : { ...photo, outAt }
+  )
+  if (!changed.ok) return
   if (before.held) {
-    const flags = useGameStore.getState().charInfo[charId]?.flags
+    const flags = photoGame().charInfo[charId]?.flags
     if (flags?.gaveContactInfo && !flags.blocked) nudgeOf?.(charId)
   }
   // The post changed after the slot save was written, so it goes to disk on its own.
@@ -187,21 +263,22 @@ function settle(charId: string, postId: string, photo: ChatPhoto): void {
  * still finds its frame.
  */
 async function drawPostPhoto(charId: string, postId: string): Promise<void> {
-  const game = useGameStore.getState()
+  const game = photoGame()
   const playthroughId = game.playthroughId
   const character = game.characters[charId]
   const photo = photoOf(charId, postId)
   if (!playthroughId || !character || !photo?.file || !photo.scene) return
   const key = keyOf(playthroughId, postId)
   if (drawing.has(key)) return
-  const { tier, scene, file } = photo
-  const drawn: ChatPhoto = { tier, scene, file, ...(photo.with ? { with: photo.with } : {}) }
-  const friend = photo.with ? game.characters[photo.with] : undefined
-  const live = (): boolean => useGameStore.getState().playthroughId === playthroughId
+  const { tier, scene, file, sceneShot, pending: _pending, held: _held, failed: _failed, ...rest } = photo
+  const drawn: ChatPhoto = { ...rest, tier, scene, file, ...(sceneShot ? { sceneShot } : {}) }
+  const companions = photoPeople(photoCompanionIds(photo), id => photoCompanion(photo, id, key => game.characters[key]))
+  const live = (): boolean =>
+    photoGame().playthroughId === playthroughId && photoGame().run === game.run
 
   // A render can finish after the save that was waiting on it was written: the picture is on disk
   // and the save still says held. Found, it only has to be let out.
-  const landed = await window.api.photo.landed(playthroughId, charId, file)
+  const landed = await photoInvoke('landed', [playthroughId, charId, file])
   if (!live()) return
   if (landed.ok && landed.data) {
     settle(charId, postId, drawn)
@@ -209,8 +286,7 @@ async function drawPostPhoto(charId: string, postId: string): Promise<void> {
     return
   }
 
-  drawing.add(key)
-  const render = renderPhoto(playthroughId, character, tier, scene, file, friend)
+  const render = renderPhoto(playthroughId, character, tier, scene, file, companions, undefined, sceneShot)
     .catch((error: unknown) => ({
       ok: false as const,
       error: { code: 'PHOTO_THREW', message: String(error) }
@@ -232,6 +308,7 @@ async function drawPostPhoto(charId: string, postId: string): Promise<void> {
       settle(charId, postId, { ...drawn, failed: true })
     })
 
+  drawing.set(key, { run: game.run, done: render })
   let timer: ReturnType<typeof setTimeout> | undefined
   const patience = new Promise<void>((resolve) => {
     timer = setTimeout(() => {
@@ -261,9 +338,8 @@ function enqueue(charId: string, postId: string): void {
 }
 
 /**
- * Starts every held post's picture, oldest first. Called as the reader commits to an action,
- * which is every turn of a scene as well as the first, and so as often as he likes: a post
- * already queued or being drawn is not queued again.
+ * A scene post starts only its own picture. Player actions start all held pictures, oldest first.
+ * Each turn can call this again. A post already queued or being drawn is skipped.
  *
  * Why they wait for that rather than starting as the slot opens: a render is half a minute of the
  * machine, and the reader spends the start of a slot on the map deciding where to go. Held until
@@ -271,15 +347,20 @@ function enqueue(charId: string, postId: string): void {
  * the feed by the time he is free to look at them. Read off the save rather than a list kept
  * here, so a post held over a reload or into the next slot is picked up the same way.
  */
-export function startHeldPostPhoto(): void {
-  const game = useGameStore.getState()
+export function startHeldPostPhoto(onlyPostId?: string): void {
+  const game = photoGame()
   const playthroughId = game.playthroughId
   if (!playthroughId) return
   // Photos switched off: every held post stays held, in the save and off the feed, and is drawn
   // the first time the reader commits to something after they are switched back on.
   if (!canSendPhotos()) return
   const held = Object.entries(game.charInfo).flatMap(([charId, info]) =>
-    (info?.feed ?? []).filter((post) => post.photo?.held).map((post) => ({ charId, post }))
+    (info?.feed ?? [])
+      .filter(post => {
+        if (onlyPostId !== undefined && post.id !== onlyPostId) return false
+        return postPhoto.read(post)?.held
+      })
+      .map((post) => ({ charId, post }))
   )
   held.sort((a, b) => a.post.date - b.post.date || a.post.time - b.post.time)
   for (const { charId, post } of held) {
@@ -297,19 +378,21 @@ export function startHeldPostPhoto(): void {
  * is in fact still going, the frame only waits for it rather than asking for a second.
  */
 export function rerollPostPhoto(charId: string, postId: string): void {
-  const game = useGameStore.getState()
+  const game = photoGame()
   const photo = photoOf(charId, postId)
   if (!game.playthroughId || !photo?.file || !photo.scene || !canSendPhotos()) return
-  const { tier, scene, file } = photo
-  setFeedPostPhoto(charId, postId, {
-    tier,
-    scene,
-    file,
-    pending: true,
-    ...(photo.with ? { with: photo.with } : {})
-  })
-  if (drawing.has(keyOf(game.playthroughId, postId))) return
-  enqueue(charId, postId)
+  const { failed: _failed, outAt, ...retry } = photo
+  setFeedPostPhoto(charId, postId, { ...retry, pending: true, ...(photo.sceneShot && outAt ? { outAt } : {}) })
+  const worker = drawing.get(keyOf(game.playthroughId, postId))
+  if (!worker) return enqueue(charId, postId)
+  if (worker.run === game.run) return
+  // The previous run may still write this file. Check disk through the normal queue once it finishes.
+  const resume = () => {
+    if (photoGame().run !== game.run) return
+    const current = photoOf(charId, postId)
+    if (current?.pending && current.file === photo.file) enqueue(charId, postId)
+  }
+  void worker.done.then(resume, resume)
 }
 
 /** Gives one landed photo's redraw access to its post and save. */
@@ -318,25 +401,23 @@ export async function redrawPostPhoto(
   postId: string,
   options: PhotoRenderOptions
 ): Promise<void> {
-  const game = useGameStore.getState()
+  const game = photoGame()
   const playthroughId = game.playthroughId
   const character = game.characters[charId]
   if (!playthroughId || !character || !canSendPhotos()) return
   const photo = photoOf(charId, postId)
-  await redrawPhoto({
-    playthroughId,
-    character,
-    friend: photo?.with ? game.characters[photo.with] : undefined,
-    kind: 'bunnyboard',
-    read: () => photoOf(charId, postId),
-    write: async (next) => {
-      setFeedPostPhoto(charId, postId, next)
-      await savePhotoStateAwaitable()
+  await redrawPhoto(
+    {
+      playthroughId,
+      character,
+      companions: photoPeople(photoCompanionIds(photo), id => photoCompanion(photo, id, key => game.characters[key])),
+      read: () => photoOf(charId, postId),
+      live: () => {
+        const now = photoGame()
+        return now.playthroughId === playthroughId && now.run === game.run
+      },
+      inSave: () => photoNamesInSave(charId)
     },
-    live: () => {
-      const now = useGameStore.getState()
-      return now.playthroughId === playthroughId && now.loads === game.loads
-    },
-    inSave: () => photoNamesInSave(charId)
-  }, options)
+    options
+  )
 }

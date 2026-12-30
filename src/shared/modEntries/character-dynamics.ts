@@ -5,10 +5,10 @@ const mod: ModDef = {
   id: CHARACTER_DYNAMICS_MOD,
   name: 'Character Dynamics',
   author: 'Maestro Leeds',
-  version: '1.0.1',
+  version: '1.0.2', game: '>=0.9.2 <=0.9.4',
   scope: 'playthrough',
   defaultOn: false,
-  blurb: 'Choose shared history and gentle personality nudges for individual girls when starting a playthrough. Multiple tags, one setup screen.',
+  blurb: 'Choose shared history and gentle personality nudges for individual characters when starting a playthrough. Multiple tags, one setup screen.',
   requires: [],
   options: []
 }

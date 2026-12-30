@@ -1,11 +1,13 @@
+import { usePhotoCompanions } from '../stores/photoPeople'
 import { motion } from 'motion/react'
 import { Fragment, useEffect, useState, type JSX } from 'react'
 import { postIsOut } from '../../shared/heldPosts'
+import { useRevisedPhotoUrl } from '../stores/photoRevision'
 import { photoUrl } from '../../shared/photoFiles'
 import type { ChatPhoto } from '../../shared/photoTypes'
 import type { SocialPost, TimeSlot } from '@vx/modkit/shared'
 import { PhotoInfoButton, PhotoRedrawFailure } from '../components/PhotoInfo'
-import { photoRedrawKey, usePhotoRedraw } from '../stores/photoRedraw'
+import { photoRedrawKey, usePhotoRedraw, usePhotoRedrawReason, usePhotoRedrawOrientation } from '../stores/photoRedraw'
 import { redrawMessagePhoto } from '../stores/photoTurn'
 import { redrawPostPhoto } from '../stores/photoPost'
 import { PhotoWait, openShot } from '../components/PhotoBubble'
@@ -14,19 +16,21 @@ import {
   Card,
   gestures,
   Locked,
-  modIsOn,
   quietLift,
   quietPress,
-  useModOn,
   type ContactTabProps,
   EyeIcon,
   EyeOffIcon
 } from '@vx/modkit/renderer'
 import { useExplicitBlocked, usePhotosVisible } from '../stores/photoSwitchHooks'
-import { useGameStore } from '../stores/gameStore'
-import { EchoPanel } from './EchoPanel'
+import { useCharacter, useGameFacts, useConversation, useFeed } from '@vx/modkit/renderer'
+import { messagePhoto, postPhoto } from '../stores/photoRecords'
 import { photosVisible } from '../../shared/photoSwitches'
+import { loadedPhotoOrientation, useExpectedPhotoOrientation, usePhotoOrientation } from '../stores/photoOrientation'
 import '../vu_styles/ContactGallery.css'
+
+/** A tile's hover: a 4% lift stays inside the grid's 16px gaps, for portrait and wide tiles alike. */
+const TILE_LIFT = { ...quietLift, scale: 1.04 }
 
 /**
  * Her gallery: every picture of her, the ones she sent on the thread and the ones she posted on
@@ -61,11 +65,11 @@ const SHOT_FILTERS: readonly { key: ShotFilter; label: string }[] = [
 ]
 
 /**
- * Whether a picture finished: it has its name, and is neither still being drawn nor failed. A
- * name is given before the render starts, so having one says nothing about a file on disk.
+ * A named picture keeps its tile while it is drawn or after a failure. Held posts are still
+ * excluded by the feed visibility rule before reaching this grid.
  */
-function landed(photo: ChatPhoto | undefined): photo is ChatPhoto & { file: string } {
-  return Boolean(photo?.file) && !photo?.pending && !photo?.failed
+function namedPhoto(photo: ChatPhoto | null | undefined): photo is ChatPhoto & { file: string } {
+  return Boolean(photo?.file)
 }
 
 /**
@@ -88,9 +92,16 @@ function Shot({
   from: ShotSource
 }): JSX.Element | null {
   const tier = photo.tier
-  const character = useGameStore((s) => s.characters[charId])
-  const friend = useGameStore((s) => photo.with ? s.characters[photo.with] : undefined)
-  const redraw = usePhotoRedraw(photoRedrawKey(playthroughId, charId, file))
+  const character = useCharacter(charId)
+  const companions = usePhotoCompanions(photo)
+  const key = photoRedrawKey(playthroughId, charId, file)
+  const redraw = usePhotoRedraw(key)
+  const refusal = usePhotoRedrawReason(key)
+  const requested = usePhotoRedrawOrientation(key)
+  const src = useRevisedPhotoUrl(playthroughId ? photoUrl(playthroughId, charId, file) : null)
+  const loaded = usePhotoOrientation(src)
+  const expected = useExpectedPhotoOrientation(photo, src)
+  const orientation = (redraw === 'drawing' ? requested : undefined) ?? loaded ?? expected
   const [opened, setShown] = useState(tier !== 'explicit')
   // An undressed picture while they are forbidden stays covered, and cannot be opened.
   const explicitBlocked = useExplicitBlocked()
@@ -99,19 +110,24 @@ function Shot({
   // A picture the save names but the folder does not hold — one a save brought along without
   // its pictures — is left out of the grid rather than drawn as an empty frame.
   const [missing, setMissing] = useState(false)
-  useEffect(() => { setMissing(false) }, [file])
+  useEffect(() => { setMissing(false) }, [src])
   if (!playthroughId) return <li className="vu-gallery-item" />
   if (missing) return null
 
-  const src = photoUrl(playthroughId, charId, file)
   return (
     <motion.li
-      className="vu-gallery-item vu-contact-shot-item"
-      {...gestures(locked, quietLift, quietPress)}
+      className={`vu-gallery-item vu-contact-shot-item${orientation === 'wide' ? ' vu-contact-shot-item--wide' : ''}`}
+      {...gestures(locked, TILE_LIFT, quietPress)}
     >
-      {redraw === 'drawing' ? (
+      {redraw === 'drawing' || photo.pending ? (
         <div className="vu-contact-shot-wait">
-          <PhotoWait />
+          <PhotoWait orientation={orientation} />
+        </div>
+      ) : photo.failed ? (
+        <div className="vu-contact-shot-wait">
+          <div className={`vu-bb-photo vu-bb-photo--failed${orientation === 'wide' ? ' vu-bb-photo--wide' : ''}`}>
+            The photo never came through.
+          </div>
         </div>
       ) : (
         <button
@@ -119,22 +135,23 @@ function Shot({
           type="button"
           disabled={locked}
           title={locked ? 'Explicit photos are switched off' : undefined}
-          onClick={() => (shown ? openShot(src) : setShown(true))}
+          onClick={() => (shown ? openShot(src!) : setShown(true))}
         >
           {/* Covered the way the thread covers it: the picture itself, blurred past reading. */}
           <img
             className={`vu-gallery-img${shown ? '' : ' vu-contact-shot-img--veiled'}`}
-            src={src}
+            src={src!}
             alt=""
             decoding="async"
+            onLoad={(event) => loadedPhotoOrientation(event.currentTarget)}
             onError={() => setMissing(true)}
           />
-          <span className="vu-contact-shot-from">{from === 'dm' ? 'DM' : 'Feed'}</span>
         </button>
       )}
+      <span className="vu-contact-shot-from">{from === 'dm' ? 'DM' : 'Feed'}</span>
       {/* The thread's own eye, so an explicit one can be covered again once seen. Beside the cell
           rather than in it, since a button cannot sit inside another. */}
-      {redraw !== 'drawing' && tier === 'explicit' && !locked && (
+      {redraw !== 'drawing' && !photo.pending && !photo.failed && tier === 'explicit' && !locked && (
         <button
           type="button"
           className={`vu-bb-photo-eye vu-contact-shot-eye${shown ? '' : ' vu-bb-photo-eye--covered'}`}
@@ -150,11 +167,11 @@ function Shot({
           {shown ? <EyeOffIcon size={16} /> : <EyeIcon size={16} />}
         </button>
       )}
-      {shown && character && (!photo.with || friend) && (
+      {shown && !photo.pending && !photo.failed && character && companions.every(person => person !== undefined) && (
         <PhotoInfoButton
           playthroughId={playthroughId}
           character={character}
-          friend={friend}
+          companions={companions.filter(person => person !== undefined)}
           photo={{ ...photo, file }}
           redrawing={redraw === 'drawing'}
           onRedraw={(options) => {
@@ -163,7 +180,7 @@ function Shot({
           }}
         />
       )}
-      <PhotoRedrawFailure failed={redraw === 'failed'} />
+      <PhotoRedrawFailure failed={redraw === 'failed'} reason={refusal} />
     </motion.li>
   )
 }
@@ -176,46 +193,50 @@ function Shot({
  * photograph adds to a cell, which is the covering.
  */
 /** Her gallery, as a tab beside Profile on her contact page. */
-export function GalleryPanel({ charId, isContact, theme }: ContactTabProps): JSX.Element {
+export function GalleryPanel({ charId, isContact }: ContactTabProps): JSX.Element {
   const [filter, setFilter] = useState<ShotFilter>('all')
   const visible = usePhotosVisible()
-  const echoOn = useModOn('echo')
-  const playthroughId = useGameStore((s) => s.playthroughId)
-  const conversation = useGameStore((s) => s.bunnyboard.conversations[charId])
-  const feed = useGameStore((s) => s.charInfo[charId]?.feed)
+  const playthroughId = useGameFacts().playthroughId
+  const conversation = useConversation(charId)
+  const feed = useFeed(charId)
+
+  // Only the texts the phone shows: a reply held for a later slot keeps its picture until then.
+  const messages = conversation?.messages ?? []
 
   // The thread's newest first, then merged with her posts by the slot each was sent in. The sort
   // is stable, so two pictures from one slot keep the order they arrived in.
-  const sent: GalleryShot[] = [...(conversation?.messages ?? [])].reverse().flatMap((message) =>
-    landed(message.photo)
+  const sent: GalleryShot[] = [...messages].reverse().flatMap((message) => {
+    const photo = messagePhoto.read(message)
+    return namedPhoto(photo)
       ? [
           {
             id: message.id,
             itemId: message.id,
-            photo: message.photo,
-            file: message.photo.file,
+            photo,
+            file: photo.file,
             from: 'dm' as const,
             date: message.date,
             time: message.time
           }
         ]
       : []
-  )
-  const posted: GalleryShot[] = (feed ?? []).filter(postIsOut).flatMap((post) =>
-    landed(post.photo)
+  })
+  const posted: GalleryShot[] = (feed ?? []).filter(postIsOut).flatMap((post) => {
+    const photo = postPhoto.read(post)
+    return namedPhoto(photo)
       ? [
           {
             id: `post:${post.id}`,
             itemId: post.id,
-            photo: post.photo,
-            file: post.photo.file,
+            photo,
+            file: photo.file,
             from: 'feed' as const,
             date: post.date,
             time: post.time
           }
         ]
       : []
-  )
+  })
   // One tile per picture: an older bubble can point at the same file as a newer one, when a
   // save carried over without its pictures let the name be given out again. The newest is the
   // one the picture was drawn for.
@@ -257,26 +278,27 @@ export function GalleryPanel({ charId, isContact, theme }: ContactTabProps): JSX
           </div>
           {shown.length === 0 ? (
             <p className="vu-contact-empty">
-              {filter === 'dm' ? 'No photos in DMs yet.' : 'No photos on her feed yet.'}
+              {filter === 'dm' ? 'No photos in DMs yet.' : 'No photos on this feed yet.'}
             </p>
           ) : (
-            <ul className="vu-gallery-grid vu-contact-shots">
-              {shown.map((shot) => (
-                <Shot
-                  key={shot.id}
-                  charId={charId}
-                  playthroughId={playthroughId}
-                  file={shot.file}
-                  photo={shot.photo}
-                  itemId={shot.itemId}
-                  from={shot.from}
-                />
-              ))}
-            </ul>
+            <div className="vu-contact-shot-grid">
+              <ul className="vu-gallery-grid vu-contact-shots">
+                {shown.map((shot) => (
+                  <Shot
+                    key={shot.id}
+                    charId={charId}
+                    playthroughId={playthroughId}
+                    file={shot.file}
+                    photo={shot.photo}
+                    itemId={shot.itemId}
+                    from={shot.from}
+                  />
+                ))}
+              </ul>
+            </div>
           )}
         </>
       )}
-      {isContact && echoOn && <EchoPanel hidden={false} gallery owner={charId} theme={theme} />}
     </Card>
   )
 }
@@ -291,12 +313,12 @@ export function PostPhotoLink({
   photo
 }: {
   charId: string
-  photo: ChatPhoto | undefined
+  photo: ChatPhoto | null | undefined
 }): JSX.Element | null {
-  const playthroughId = useGameStore((s) => s.playthroughId)
+  const playthroughId = useGameFacts().playthroughId
   const visible = usePhotosVisible()
-  if (!visible || !playthroughId || !photo?.file) return null
-  const src = photoUrl(playthroughId, charId, photo.file)
+  const src = useRevisedPhotoUrl(playthroughId && photo?.file ? photoUrl(playthroughId, charId, photo.file) : null)
+  if (!visible || !src) return null
   return (
     <motion.button
       className="vu-contact-like vu-contact-photo"
@@ -315,18 +337,19 @@ export function PostPhotoLink({
   )
 }
 
-/** Whether her gallery's tab stands on her page: while the mod's photos show, or Echo's do. */
+/** Whether her gallery's tab stands on her page: while photos are visible. */
 export function galleryShown(): boolean {
-  return photosVisible() || modIsOn('echo')
+  return photosVisible()
 }
 
 /** The photo pill beside a post's like on her contact page, after a space. */
 export function PostPhotoExtra({ charId, post }: { charId: string; post: SocialPost }): JSX.Element | null {
-  if (!post.photo?.file) return null
+  const photo = postPhoto.read(post)
+  if (!photo?.file) return null
   return (
     <>
       {' '}
-      <PostPhotoLink charId={charId} photo={post.photo} />
+      <PostPhotoLink charId={charId} photo={photo} />
     </>
   )
 }

@@ -64,6 +64,12 @@ describe('redactUrl', () => {
     expect(redactUrl('not a url?token=hunter2')).toBe('not a url?token=REDACTED')
     expect(redactUrl('')).toBe('')
   })
+
+  it('blanks signatures and JWTs on release download URLs', () => {
+    const address = 'https://release-assets.githubusercontent.com/release?sig=secret&jwt=token&v=1'
+    const { searchParams } = new URL(redactUrl(address))
+    expect(Object.fromEntries(searchParams)).toEqual({ sig: 'REDACTED', jwt: 'REDACTED', v: '1' })
+  })
 })
 
 describe('writeAtomicJson', () => {
@@ -202,7 +208,7 @@ describe('the brief a character is created with', () => {
   }
 
   it('lands the picture beside the record and retires it once the sheet is written', async () => {
-    const created = await createCharacter('Sarah', 'Rose', BRIEF, REFERENCE)
+    const created = await createCharacter('Sarah', 'Rose', 'female', BRIEF, REFERENCE)
     const at = getCharacterImagePath(created.charId, REFERENCE_NAME)
 
     // The record claims a picture only because the write above already put one there.

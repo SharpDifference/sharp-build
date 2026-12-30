@@ -1,56 +1,88 @@
-import { feedNotes, unreadFeedNotes, type FeedNote } from '../../shared/bunnyfeeds'
-import { globalSlotOf, type CharInfo } from '@vx/modkit/shared'
-import { postVisible } from '@vx/modkit/renderer'
-import { useGameStore } from './gameStore'
+import { useSyncExternalStore } from 'react'
+import { globalSlotOf } from '@vx/modkit/shared'
+import { feedReadThrough, subscribeFeedReadThrough, postVisible } from '@vx/modkit/renderer'
+import type { FeedNote } from '../../shared/bunnyfeeds'
+import { commentData, feedData, feedNotes, postData, unreadFeedNotes } from './bunnyfeedsData'
+import { readBunnyfeedsContext, type BunnyfeedsContext } from './bunnyfeedsReadContext'
 
-type GameState = ReturnType<typeof useGameStore.getState>
+/** The own read mark, falling back to the old board key until it has been migrated. */
+export function feedReadMark(): number | undefined {
+  const own = feedData.read().readThrough
+  if (own !== undefined) return own
+  const legacy = feedReadThrough()
+  return Number.isSafeInteger(legacy) ? legacy : undefined
+}
 
-/** Every reply to the reader under a post the feed shows, newest first. */
-export function feedNotesOf(state: Pick<GameState, 'charInfo' | 'date' | 'time'>): FeedNote[] {
+/** Follows the own marker and the legacy fallback while an old save is entered. */
+export function useFeedReadMark(): number | undefined {
+  feedData.use()
+  return useSyncExternalStore(subscribeFeedReadThrough, feedReadMark, feedReadMark)
+}
+
+/** Every reply to the reader under a post the feed shows, and every such post tagging him, newest first. */
+export function feedNotesOf(
+  state: Pick<BunnyfeedsContext, 'charInfo' | 'date' | 'time' | 'heldSlot'> = readBunnyfeedsContext()
+): FeedNote[] {
   const posts = Object.entries(state.charInfo).flatMap(([posterId, info]) =>
-    (info.feed ?? []).filter(postVisible).map((post) => ({ posterId, post }))
+    (info.feed ?? []).filter(postVisible).map(post => ({ posterId, post, handle: info.handle }))
   )
-  return feedNotes(posts, globalSlotOf(state.date, state.time))
+  return feedNotes(posts, globalSlotOf(state.date, state.time), state.heldSlot)
 }
 
-/** How many replies to him he has yet to read. */
-export function unreadFeedNotesOf(state: GameState): number {
-  return unreadFeedNotes(feedNotesOf(state), state.bunnyboard.feedReadThrough)
-}
+/** The last count, with the game it was read from and the read mark it was counted against. */
+let counted: { state: BunnyfeedsContext; mark: number | undefined; unread: number } | undefined
 
-/** One reply marked read, on the post it was left under; inert once it is gone. */
-export function markFeedNoteRead(note: FeedNote): void {
-  useGameStore.setState((state) => {
-    const info: CharInfo | undefined = state.charInfo[note.posterId]
-    const post = info?.feed?.find((one) => one.id === note.postId)
-    if (!info?.feed || !post?.comments?.some((one) => one.id === note.comment.id && !one.read)) {
-      return {}
-    }
-    const comments = post.comments.map((one) =>
-      one.id === note.comment.id ? { ...one, read: true as const } : one
-    )
-    const feed = info.feed.map((one) => (one.id === post.id ? { ...one, comments } : one))
-    return { charInfo: { ...state.charInfo, [note.posterId]: { ...info, feed } } }
-  })
-}
-
-/** Every reply that has arrived by now marked read at once. */
-export function markAllFeedNotesRead(): void {
-  useGameStore.setState((state) => ({
-    bunnyboard: { ...state.bunnyboard, feedReadThrough: globalSlotOf(state.date, state.time) }
-  }))
+/**
+ * How many replies to him he has yet to read. The phone's badge asks on every render of the
+ * scene, so the answer is kept until the game it was read from or the read mark changes: the
+ * context is a new object only once something it reads has changed.
+ */
+export function unreadFeedNotesOf(): number {
+  const state = readBunnyfeedsContext()
+  const mark = feedReadMark()
+  if (counted?.state === state && counted.mark === mark) return counted.unread
+  const unread = unreadFeedNotes(feedNotesOf(state), mark)
+  counted = { state, mark, unread }
+  return unread
 }
 
 /**
- * Settles the read mark as a game is entered: a save without one (from before Notifications)
- * reads everything so far as read, and a mark from a later clock, as after New Game+ moves the
- * feed back a semester, comes down to now so the new semester's replies count again.
+ * Marks one live comment through its own slice, or a post tagging him through the post's; a
+ * deleted target is an inert refusal.
  */
+export function markFeedNoteRead(note: FeedNote): void {
+  if (note.kind === 'tagged') {
+    postData.update({ kind: 'post', charId: note.posterId, postId: note.postId },
+      data => data.read ? undefined : { ...data, read: true })
+    return
+  }
+  commentData.update({
+    kind: 'comment', charId: note.posterId, postId: note.postId, commentId: note.comment.id
+  }, data => data.read ? undefined : { ...data, read: true })
+}
+
+/**
+ * Every reply that has arrived by now marked read at once. During a held night the read mark
+ * stays on the evening and the replies already due at the morning, which show, are marked one by
+ * one, so an answer to a night comment still on its way is not marked read before it arrives.
+ */
+export function markAllFeedNotesRead(): void {
+  const game = readBunnyfeedsContext()
+  if (!game.playthroughId) return
+  const now = globalSlotOf(game.date, game.time)
+  feedData.set({ ...feedData.read(), readThrough: now })
+  for (const note of feedNotesOf(game)) {
+    if (note.late || (game.heldSlot !== undefined && note.comment.at > now)) markFeedNoteRead(note)
+  }
+}
+
+/** Seeds the own marker on entry, and clamps a marker carried from a later semester clock. */
 export function settleFeedReadMark(): void {
-  useGameStore.setState((state) => {
-    const mark = state.bunnyboard.feedReadThrough
-    const now = globalSlotOf(state.date, state.time)
-    if (mark !== undefined && mark <= now) return {}
-    return { bunnyboard: { ...state.bunnyboard, feedReadThrough: now } }
-  })
+  const game = readBunnyfeedsContext()
+  if (!game.playthroughId) return
+  const own = feedData.read().readThrough
+  const mark = feedReadMark()
+  const now = globalSlotOf(game.date, game.time)
+  if (own !== undefined && own <= now) return
+  feedData.set({ ...feedData.read(), readThrough: mark !== undefined && mark <= now ? mark : now })
 }

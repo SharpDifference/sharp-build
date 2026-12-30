@@ -1,4 +1,4 @@
-import { hasTrait, type Character } from '@vx/modkit/shared'
+import { areNpcFriends, hasTrait, npcPairOf, type Character, type NpcRelationshipMap } from '@vx/modkit/shared'
 
 /**
  * How many people answer one of her posts when Bunnyfeeds files its replies: read off how many
@@ -116,4 +116,76 @@ export function pickJoiningFriend(
   if (mutuals.length > 0 && rand() < MUTUAL_FRIEND_CHANCE) return oneOf(mutuals, rand)
   if (others.length > 0 && rand() < FRIEND_CHANCE) return oneOf(others, rand)
   return null
+}
+
+/** Whether the two see each other's posts on their own: friends, or dating. */
+export function feedClose(map: NpcRelationshipMap | undefined, a: string, b: string): boolean {
+  return a !== b && (areNpcFriends(map, a, b) || npcPairOf(map, a, b)?.dating !== undefined)
+}
+
+/** Everyone on `roster` who sees `charId`'s posts on their own, in roster order. */
+export function feedFriendsOf(map: NpcRelationshipMap | undefined, charId: string, roster: readonly string[]): string[] {
+  return roster.filter((other) => feedClose(map, charId, other))
+}
+
+/** How a commenter is tied to the poster beyond friendship: dating, an ex, a crush either way. */
+export type FeedRomance = 'partner' | 'ex' | 'crush' | 'crushed'
+
+/** `charId`'s romantic tie to `posterId`, if any: `crush` is hers on the poster, `crushed` the poster's on her. */
+export function romanceOf(map: NpcRelationshipMap | undefined, posterId: string, charId: string): FeedRomance | undefined {
+  const pair = npcPairOf(map, posterId, charId)
+  if (!pair) return undefined
+  if (pair.dating !== undefined) return 'partner'
+  if (pair.ended !== undefined) return 'ex'
+  if (pair.crush?.includes(charId)) return 'crush'
+  if (pair.crush?.includes(posterId)) return 'crushed'
+  return undefined
+}
+
+/** The chance a poster writing words, with a friend or partner beside her, tags them. */
+export const TAG_FRIEND_CHANCE = 0.5
+
+/** The chance one more of her friends joins a post that tags someone, on top of the tagged one. */
+export const TAGGED_POST_FRIEND_CHANCE = 0.6
+
+/** The friend or partner beside her that a post of words tags, if the roll offers one. */
+export function pickTagFriend(beside: readonly string[], rand: () => number = Math.random): string | null {
+  return beside.length > 0 && rand() < TAG_FRIEND_CHANCE ? oneOf(beside, rand) : null
+}
+
+/** Whether `charId` is dating, or has a crush on, `a` or `b`. */
+function feelingsFor(map: NpcRelationshipMap | undefined, charId: string, a: string, b: string): boolean {
+  return [a, b].some((other) => {
+    const pair = other === charId ? undefined : npcPairOf(map, charId, other)
+    return pair !== undefined && (pair.dating !== undefined || pair.crush?.includes(charId) === true)
+  })
+}
+
+/**
+ * The one more of the poster's friends who joins a post tagging `taggedId`, if the roll offers
+ * one: someone with feelings for either of them first, then a friend of the tagged one too, then
+ * any friend of hers.
+ */
+export function pickTaggedPostFriend(
+  map: NpcRelationshipMap | undefined,
+  posterId: string,
+  taggedId: string,
+  roster: readonly string[],
+  rand: () => number = Math.random
+): string | null {
+  if (rand() >= TAGGED_POST_FRIEND_CHANCE) return null
+  const pool = feedFriendsOf(map, posterId, roster).filter((id) => id !== taggedId)
+  const feeling = pool.filter((id) => feelingsFor(map, id, posterId, taggedId))
+  const mutual = pool.filter((id) => feedClose(map, id, taggedId))
+  return oneOf(feeling.length > 0 ? feeling : mutual.length > 0 ? mutual : pool, rand)
+}
+
+/** One friend of the poster who also knows the reader as a friend or partner. */
+export function pickReaderTagFriend(
+  map: NpcRelationshipMap | undefined,
+  posterId: string,
+  readerFriends: readonly string[],
+  rand = Math.random
+): string | null {
+  return oneOf(feedFriendsOf(map, posterId, readerFriends), rand)
 }

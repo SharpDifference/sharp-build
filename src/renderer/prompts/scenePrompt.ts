@@ -1,10 +1,19 @@
 import type { CharacterDynamics } from '@shared/characterDynamics'
 import type { PromptPart, PromptPartId, SceneSpot, SceneSpotTag, TextEditSet } from '@shared/promptText'
 import { modRequest, promptLines } from '../mods/hooks'
-import { SUBJECT_TAGS } from '@shared/characterRules'
+import { withoutSubjectTags } from '@shared/defaultTags'
 import { slotFullLabel, yearLabel } from '@shared/classes'
 import { dormClause } from '@shared/dorms'
 import { EMOTIONS } from '@shared/emotions'
+import {
+  fillPronouns,
+  genderOf,
+  PRONOUNS,
+  pronounsOf,
+  pronounTag,
+  readerWords,
+  type ReaderPronouns
+} from '@shared/gender'
 import {
   isCustomOutfitSlot,
   offeredCustomOutfits,
@@ -15,7 +24,7 @@ import {
   type OfferedOutfit
 } from '@shared/outfits'
 import { DEFAULT_PLAYER_STATS, STAT_KEYS, type PlayerStats } from '@shared/playerStats'
-import { fullDescriptionOf, kindSentenceOf, projectStandingLine } from '@shared/academics'
+import { fullDescriptionOf, kindOf, kindSentenceOf, projectStandingLine } from '@shared/academics'
 import type { ClassKind, ProjectProgress } from '@shared/academics'
 import { offeredCustomCgs, writtenCgOf, type OfferedCg } from '@shared/customCgs'
 import { isAfterPosition, isPosition, STOCK_POSITIONS } from '@shared/positions'
@@ -24,18 +33,21 @@ import { cgAction, showAction, spriteAction } from '@shared/sceneActions'
 import { andList } from '@shared/sentences'
 import {
   affectionFor,
+  attractionInPlay,
+  attractionOf,
   behaviorLevelOf,
   dedupedMemoriesFor,
   emptyFlags,
+  isRomanceable,
+  isTrusted,
   loveLifeBlurb,
   overTextDesc
 } from '@shared/relationship'
 import { withSecretTold } from '@shared/secrets'
 import { DEFAULT_SECRET_BUDGET, memoryBudgetFor } from '@shared/settingsRules'
 import { OUTFIT_SKIN_EXPOSURE } from '@shared/tags'
-import { hasTrait } from '@shared/traits'
 import type { Weather } from '@shared/weather'
-import type { NpcRelationshipMap } from '@shared/npcRelationships'
+import { readerCrushFactorOf, type NpcRelationshipMap } from '@shared/npcRelationships'
 import type { SemesterCalendar } from '@shared/semesters'
 import {
   allBackgrounds,
@@ -44,6 +56,7 @@ import {
   READER_SPEAKER,
   roomBgIdOf,
   type ActKind,
+  type Attraction,
   type BackgroundSets,
   type Character,
   type CharFlags,
@@ -54,6 +67,7 @@ import {
   type ClassSlot,
   type CustomCgSlot,
   type GameHistory,
+  type Gender,
   type JobState,
   MEMORY_TYPES,
   type MemoryBudgets,
@@ -62,6 +76,7 @@ import {
   type Position,
   type ProjectSession,
   type ReceivedGift,
+  type RomanceSetting,
   type SceneEvent,
   type SceneLine,
   type Season,
@@ -75,12 +90,13 @@ import {
 import {
   formatChatDivider,
   formatDateBanner,
+  formatGameDate,
   formatSemesterProgress,
   formatShortGameDate,
   ordinal
 } from './gameDate'
 import { worstInSlot } from '@shared/colds'
-import { globalSlotOf, jobDefOf, shiftSlotFullLabel } from '@shared/jobs'
+import { globalSlotOf, jobDefOf, shiftSlotFullLabel, slotFromId } from '@shared/jobs'
 import {
   ambientLoreCharacters,
   characterLore,
@@ -91,15 +107,18 @@ import {
   type BookEntry,
   lorebookBlock,
   loreParagraph,
+  type LoreContext,
   type LoreRumor,
-  placeEntryOf
+  placeEntryOf,
+  transferLines
 } from './lorebook'
 import { farewellNowLines, graduationCastLines } from './graduation'
 import { herColdLine } from './colds'
 import { moodLine } from './moods'
-import { HOMECOMING_VISIT_SENTENCE } from './homecoming'
+import { homecomingVisitSentence } from './homecoming'
+import { readerAmongCast } from './setting'
 import { springBreakLines } from './springBreak'
-import { bestFriendLines, npcBehaviorLines, npcPairLines } from './npcRelationship'
+import { bestFriendLines, loveLines, npcBehaviorLines, npcPairLines } from './npcRelationship'
 import { occasionLoreLines } from './occasions'
 import { recapLore } from './recaps'
 import { openingEventLines } from './sceneEvents'
@@ -120,7 +139,6 @@ import { weatherLines } from './weather'
  * Builds scene, continuation, and closing prompt requests.
  * Keeps cacheable prompt parts first and schema `lines` before `summary`.
  */
-
 
 /** One past meeting of this course, as the recap prints it. */
 export interface ClassMeetingRecap {
@@ -219,6 +237,8 @@ export interface PromptState {
   sceneEvent?: SceneEvent
   /** The present a girl brings him in this scene, read on the opening turn alone as well. */
   receivedGift?: ReceivedGift
+  /** The opening is asked for a totally different take, one thinking level up; read on it alone. */
+  redraft?: boolean
   /**
    * What this slot's opening said was going on somewhere, where the slot drew one: the
    * sentence rides that place's own lorebook entry, and **only on the turn that opens a scene**
@@ -253,6 +273,11 @@ export interface PromptState {
    * `classCode` decides which applies.
    */
   addedNotices?: readonly AddedNotice[]
+  /**
+   * The transfer students in the cast sitting in this scene's class for the first time since
+   * they arrived, the class having met before; absent when there are none.
+   */
+  transferEntrances?: readonly TransferEntrance[]
   /** The part-time job the reader holds, or null — the other half of his week. */
   playerJob: JobState | null
   /** The reader's accumulated stats, used for relationship requirement guidance. */
@@ -366,6 +391,8 @@ export interface PromptState {
   backFromBreak?: readonly string[]
   /** The graduate back in town for Homecoming, as a charId; absent on every other slot. */
   homecomingVisitor?: string
+  /** How old each of the cast is, by charId; a heading with none carries only her pronouns. */
+  ages?: Readonly<Record<string, number>>
   /** The cast when every one of them is off-stage and the scene is still running; absent otherwise. */
   hiddenCast?: readonly Character[]
   /** The player's `lessNsfwText` setting. */
@@ -374,6 +401,17 @@ export interface PromptState {
   scenePersona?: string
   /** The edits a mod hands the text blocks: the scene ones and the global ones; absent when none is supplied. */
   textEdits?: TextEditSet
+  /** The subject tags the settings name for each gender; absent is the shipped ones alone. */
+  subjectTags?: readonly string[]
+  /** Per-gender image tags; the legacy subjectTags field still overrides the female set. */
+  subjectTagsByGender?: Readonly<Record<Gender, readonly string[]>>
+  /**
+   * Which genders the playthrough lets the reader romance; a created scene's is every gender.
+   * A character of a gender left off stays romanceable once their history with him says so.
+   */
+  romance: RomanceSetting
+  /** The pronouns the reader goes by. */
+  readerPronouns: ReaderPronouns
   /** How many memories per character the cast block carries, by cast size. */
   memoryBudgets: Required<MemoryBudgets>
   /** How many of her told secrets each entry carries; absent is the default. */
@@ -391,22 +429,25 @@ export interface PromptState {
   openingOutfits?: Record<string, OutfitLock>
 }
 
-/** What each outfit suffix means, in RITA's terms. */
+/** What each outfit suffix means in the character’s pronouns. */
 const OUTFIT_SUFFIX_GLOSS: Record<StockOutfitSet, string> = {
-  pe: 'if she\'s in her PE clothes',
+  pe: "if they're in their PE clothes",
   swim: 'for swimwear',
-  nude: "if her breasts or genitals have been exposed"
+  nude: 'if their breasts or genitals have been exposed'
 }
 
 /** A stock CG of the act itself, as opposed to its climax twin. */
 type ActPosition = Exclude<StockPosition, `${string}_after`>
 
-/** What each stock act's CG is for, in RITA's terms. */
-const ACT_POSITION_GLOSS: Record<ActPosition, string> = {
-  nude_foreplay: 'she is naked and he is fingering her, going down on her or playing with her breasts.',
-  sex: 'they are having sex.',
-  handjob: 'she is giving him a handjob.',
-  fellatio: 'she is giving him a blowjob.'
+/** What each stock act's CG is for, in RITA's terms, beside a girl. */
+function actPositionGloss(reader: ReaderPronouns): Record<ActPosition, string> {
+  const r = readerAmongCast(reader)
+  return {
+    nude_foreplay: `she is naked and ${r.he} is fingering her, going down on her or playing with her breasts.`,
+    sex: 'they are having sex.',
+    handjob: `she is giving ${r.him} a handjob.`,
+    fellatio: `she is giving ${r.him} a blowjob.`
+  }
 }
 
 /** True for a stock CG of the act itself rather than its climax. */
@@ -437,65 +478,72 @@ function bgLines(backgrounds: BackgroundSets, rule: string): string[] {
   return listed.length > 0 ? [rule, ...listed] : []
 }
 
-/** The `JSON RULES` block: how the schema's fields are meant to be filled, background lists included. */
-function jsonRules(
-  backgrounds: BackgroundSets,
-  /** Whether the stock CGs are on offer, listed here. */
-  stockCgs: boolean,
-  /** The CGs of her own the girl alone on stage is offered, listed after the stock ones. */
-  customCgs: readonly OfferedCg[],
-  outfitSets: readonly StockOutfitSet[],
-  /** Whether anybody in the cast has a custom wardrobe on offer, listed in her own entry. */
-  customOffered: boolean,
-  /** The first names of the cast with the stock CGs, said out loud only when the cast is a crowd. */
-  cgNames: readonly string[]
-): string[] {
+/**
+ * The `JSON RULES` block: how the schema's fields are meant to be filled, background lists
+ * included. Nothing in it reads the cast or the stage, so it is the same for every scene.
+ */
+function jsonRules(backgrounds: BackgroundSets): string[] {
+  return [
+    'JSON RULES',
+    'Use an empty speaker ("") for narration lines. Otherwise, match who\'s saying what to their character key.',
+    'Never mix dialogue and narration on a single line. Split them into two lines instead.',
+    "Also, an empty text field on a line isn't valid. Always write something.",
+    'The "actions" array holds stage directions, applied in the order you write them. A line may carry several, or none ([]).',
+    'Use "show:<charKey>" when a character makes their entrance (which won\'t always be on the first line). Only use "hide:<charKey>" when a character leaves the scene and won\'t return.',
+    `Use "sprite:<charKey>,<sprite>" to change what a character looks like on screen. A sprite is one of these emotions: ${EMOTIONS.join(', ')}.`,
+    'Every "show:" must be paired with a "sprite:" in the same actions array. Afterwards, change a character\'s sprite whenever it makes sense.',
+    ...bgLines(backgrounds, 'Set "bg" whenever the location changes and leave it as "" otherwise. Pick only from the backgrounds below OR a character\'s own room (listed under their character info):')
+  ]
+}
+
+/**
+ * The `JSON RULES FOR THIS SCENE` block: the wardrobe suffixes the cast has rendered, and the CGs
+ * the stage as written offers; empty where neither applies.
+ */
+function sceneJsonRules(cast: readonly Character[], state: PromptState): string[] {
+  const stockCgs = stockCgsAllowed(cast, state)
+  const customCgs = cast.flatMap((character) => cgsOfferedTo(character, cast, state))
+  // The first names of the cast with the stock CGs, said out loud only when the cast is a crowd.
+  const cgNames = cgReadyNames(cast, state)
+  const actGloss = actPositionGloss(state.readerPronouns)
   const suffixes = [
-    ...outfitSets.map((set) => `"_${set}" ${OUTFIT_SUFFIX_GLOSS[set]}`),
-    ...(customOffered
-      ? ['"_<outfit>" for one of her own outfits listed in her character info, when its instructions say so']
+    ...castOutfitSets(cast, state).map((set) => `"_${set}" ${OUTFIT_SUFFIX_GLOSS[set]}`),
+    ...(cast.some((character) => offeredOf(character, state).length > 0)
+      ? ['"_<outfit>" for one of their own outfits listed in their character info, when its instructions say so']
       : [])
   ]
   const afters = [
     ...(stockCgs ? STOCK_POSITIONS.filter((p) => !isActPosition(p)) : []),
     ...customCgs.map((cg) => `${cg.name}_after`)
   ]
-  return [
-    'JSON RULES',
-    'Use an empty speaker ("") for narration lines. Otherwise, match who\'s saying what to their character key.',
-    'Never mix dialogue and narration on a single line. Split them into two lines instead.',
-    'Also, an empty text field on a line isn\'t valid. Always write something.',
-    'The "actions" array holds stage directions, applied in the order you write them. A line may carry several, or none ([]).',
-    'Use "show:<charKey>" when a character makes their entrance (which won\'t always be on the first line). Only use "hide:<charKey>" when a character leaves the scene and won\'t return.',
-    `Use "sprite:<charKey>,<sprite>" to change what a character looks like on screen. A sprite is one of these emotions: ${EMOTIONS.join(', ')}.`,
+  const rules = [
     // Described only when the schema carries the suffixes: a tag the model cannot emit is a rejected line.
     ...(suffixes.length > 0
       ? [
-          `Suffix the emotion with ${andList(suffixes)}. An unsuffixed emotion puts her back in her main outfit. Don't remove the suffix unless the character's changed back into her default clothes.`
+          `Suffix the emotion with ${andList(suffixes)}. An unsuffixed emotion puts them back in their main outfit. Don't remove the suffix unless the character's changed back into their default clothes.`
         ]
       : []),
-    'Every "show:" must be paired with a "sprite:" in the same actions array. Afterwards, change a character\'s sprite whenever it makes sense.',
     ...(afters.length > 0
       ? [
-          'If sex is happening on screen, use the "cg:<name>" action to replace her sprite with an explicit full-screen picture of her in the middle of a sex act.',
+          'If sex is happening on screen, use the "cg:<name>" action to replace the character\'s sprite with an explicit full-screen picture of them in the middle of a sex act.',
           ...(stockCgs
             ? STOCK_POSITIONS.filter(isActPosition).map(
-                (position) => `"${cgAction(position)}": ${ACT_POSITION_GLOSS[position]}`
+                (position) => `"${cgAction(position)}": ${actGloss[position]}`
               )
             : []),
           ...customCgs.map((cg) => `"cg:${cg.name}": ${whenClause(cg.instructions)}`),
           `When one of them climaxes, switch to that act's "_after" cg: ${afters.join(', ')}.`,
           'If the position changes or sex starts again, set "cg:<name>" again.',
           'CG is overwritten by "sprite:". DO NOT use "sprite:" on a character who is in a CG until sex is done.',
-          'A cg shows one girl by herself, so only use "cg:" when she is the only character on screen.',
+          'A cg shows one character on their own, so only use "cg:" when they are the only character on screen.',
           'Showing anybody else ends the cg.',
           ...(stockCgs && cgNames.length > 0
             ? [`Only ${andList(cgNames)} ${cgNames.length === 1 ? 'has' : 'have'} the cgs above.`]
             : [])
         ]
-      : []),
-    ...bgLines(backgrounds, 'Set "bg" whenever the location changes and leave it as "" otherwise. Pick only from the backgrounds below OR a character\'s own room (listed under her character info):')
+      : [])
   ]
+  return rules.length > 0 ? ['JSON RULES FOR THIS SCENE', ...rules, ''] : []
 }
 
 /**
@@ -552,7 +600,7 @@ function cgsOfferedTo(
   return offeredCustomCgs(character, state.customCgReady[character.charId])
 }
 
-/** The cast with the stock CGs, by first name — what the rules name when there is a choice of girl. */
+/** The cast with the stock CGs, by first name — what the rules name when there is a choice of character. */
 function cgReadyNames(cast: readonly Character[], state: PromptState): string[] {
   if (cast.length < 2) return []
   return cast
@@ -575,7 +623,8 @@ function wardrobeProse(tags: readonly string[]): string {
 /**
  * Renders a cast character's block: who she is and what she looks like, then personality
  * and relationship, then her week and what she remembers. `secret` is the one her scene
- * tells, passed by the call that opens it alone; every later call lists it as told.
+ * tells, passed by the call that opens it alone to keep it off her told list, its turn
+ * establishing it; every later call lists it as told.
  */
 function castBlock(
   cast: readonly Character[],
@@ -600,20 +649,28 @@ function castBlock(
   for (const character of cast) {
     const key = charKeyOf(character.firstName, character.lastName)
     const info = charInfo[character.charId]
+    const gender = genderOf(character)
 
-    lines.push('', `${key} — ${fullNameOf(character)}.`)
+    const tag = headingTag(gender, state.ages?.[character.charId])
+    lines.push('', `${key} — ${fullNameOf(character)} (${tag}).`)
 
     if (info?.major) {
-      lines.push(yearMajorLine(info))
+      lines.push(yearMajorLine(info, gender))
     }
     // A graduate is only ever cast while she is back for Homecoming.
-    lines.push(
-      ...graduateLines(character.firstName, info, state.homecomingVisitor === character.charId)
-    )
+    lines.push(...graduateLines(character, info, state.homecomingVisitor === character.charId))
+    // When a transfer student arrived, through the semester she arrived in.
+    lines.push(...transferLines(character, info, state.calendar.season))
 
     // Appearance and main outfit as their booru tags.
     // The subject tags are the renderer's, and say nothing to the writer.
-    const appearance = character.baseAppearance.filter((tag) => !SUBJECT_TAGS.includes(tag))
+    const appearance = withoutSubjectTags(
+      character.baseAppearance,
+      gender,
+      (gender === 'female'
+        ? (state.subjectTags ?? state.subjectTagsByGender?.female)
+        : (state.subjectTagsByGender?.male ?? state.subjectTags)) ?? []
+    )
     if (appearance.length > 0) {
       lines.push(`Appearance: ${appearance.join(', ')}`)
     }
@@ -636,49 +693,45 @@ function castBlock(
 
     // Her room bg, offered only when both of its images exist; scene calls only.
     const room = offeredRoomBg(character, state)
-    if (room) lines.push(`The bg for her room is ${room}.`)
+    if (room) lines.push(`The bg for ${PRONOUNS[gender].their} room is ${room}.`)
 
     const flags = info?.flags ?? emptyFlags()
     const affection =
       state.affection?.[character.charId] ?? affectionFor(info, state.date, character)
-    lines.push(...profileLines(character, flags, cast.length))
+    const attraction = attractionInPlay(character, info, state.romance, state.readerPronouns)
+    lines.push(...profileLines(character, flags, attraction, cast.length))
 
     // What kind of day she is having; a created scene's notes say it instead.
     const mood = state.createdScene
       ? null
-      : moodLine(
-          character.firstName,
-          state.date,
-          info?.moodCycleOffset ?? 0,
-          hasTrait(character, 'Mood-swings')
-        )
+      : moodLine(character, state.date, info?.moodCycleOffset ?? 0)
     if (mood) lines.push(mood)
     // How her cold stands, where she has one that shows; a created scene holds none.
     const slot = globalSlotOf(state.date, state.time)
-    const cold = state.createdScene ? null : herColdLine(character.firstName, info?.cold, slot)
+    const cold = state.createdScene ? null : herColdLine(character, info?.cold, slot)
     if (cold) lines.push(cold)
 
     // Where the relationship stands: the behavior stage, how she feels, and their history.
     lines.push(
-      ...relationshipLines(
-        character,
-        flags,
-        info?.nameKnown ?? false,
-        affection,
-        info,
-        state.stats ?? DEFAULT_PLAYER_STATS,
+      ...relationshipLines(character, flags, info?.nameKnown ?? false, affection, info, {
+        stats: state.stats ?? DEFAULT_PLAYER_STATS,
         // In the room, so this only says whether they have met on the phone first.
-        { texting: false, texted: state.textedWith?.includes(character.charId) ?? false },
+        medium: { texting: false, texted: state.textedWith?.includes(character.charId) ?? false },
         // Where she is in her cycle, for a Promiscuous girl's DTF days, which a cold calls off.
-        state.createdScene
+        mood: state.createdScene
           ? undefined
           : {
               date: state.date,
               offset: info?.moodCycleOffset ?? 0,
               sick: worstInSlot(info?.cold, slot)
             },
-        !state.createdScene
-      )
+        attractionGate: !state.createdScene,
+        romanceable: isRomanceable(character, info, state.romance, state.readerPronouns),
+        loyal:
+          readerCrushFactorOf(state.npcRelationships, character.charId, character, state.date) ===
+          0,
+        readerPronouns: state.readerPronouns
+      })
     )
     // Outside the status chain, so it stands beside whatever they are.
     if (state.backFromBreak?.includes(character.charId)) {
@@ -700,6 +753,8 @@ function castBlock(
 
     // Who she is closest to among the girls who are *not* here.
     lines.push(...bestFriendLines(character, state.roster, state.npcRelationships))
+    // Who she is dating among them, and who she likes once she trusts him.
+    lines.push(...loveLines(character, state.roster, state.npcRelationships, isTrusted(affection)))
 
     lines.push(
       ...scheduleLines(
@@ -716,11 +771,12 @@ function castBlock(
     // Where she is spending the break, from the notice through to the week after.
     lines.push(
       ...springBreakLines(
-        character.firstName,
-        info?.springBreakPlans,
+        character,
+        info,
         state.springBreakAway,
         character.charId,
-        state.date
+        state.date,
+        state.readerPronouns
       )
     )
     // Whether she graduates at the ceremony, and whether she has left for the break yet.
@@ -733,9 +789,7 @@ function castBlock(
       )
     )
     lines.push(...newJobLine(character.firstName, info?.job, state.date))
-    lines.push(
-      ...droppedClassLines(character.firstName, info?.schedule, state.droppedNotices ?? [])
-    )
+    lines.push(...droppedClassLines(character, info?.schedule, state.droppedNotices ?? []))
 
     // Memory budget by cast size, never by who is on screen.
     const memoryBudget = memoryBudgetFor(state.memoryBudgets, cast.length)
@@ -745,13 +799,13 @@ function castBlock(
         character,
         dedupedMemoriesFor(info).slice(-memoryBudget),
         info?.textMemory,
-        state.calendar.season
+        state.calendar.season,
+        state.readerPronouns
       )
     )
-    // What she has told him, and, on the opening call, the secret she tells him in this scene
-    // when she is alone in it; later calls count that one among what she has told.
-    lines.push(...secretLines(info?.toldSecrets, state.secretBudget))
-    if (secret && cast.length === 1) lines.push(establishLine(secret))
+    // What she has told him; the secret she tells in this scene counts among them past its
+    // opening call, which establishes it in its turn instead.
+    lines.push(...secretLines(character.firstName, info?.toldSecrets, state.secretBudget))
 
     // What the two of them have been texting about on Bunnyboard.
     lines.push(...(state.textingSummaries?.[character.charId] ?? []))
@@ -803,7 +857,11 @@ export function milestoneCastLines(
   for (const character of cast) {
     const key = charKeyOf(character.firstName, character.lastName)
     const flags = charInfo[character.charId]?.flags ?? emptyFlags()
-    lines.push('', `${key} — ${fullNameOf(character)}.`, milestoneLine(character.firstName, flags))
+    lines.push(
+      '',
+      `${key} — ${fullNameOf(character)} (${pronounTag(genderOf(character))}).`,
+      milestoneLine(character.firstName, flags)
+    )
   }
   return lines
 }
@@ -813,42 +871,57 @@ export function spaced(lines: readonly string[]): string[] {
   return lines.length > 0 ? [...lines, ''] : []
 }
 
-/** Her year and major, with the dorm clause where she has one; a graduate's year is that she graduated. */
-export function yearMajorLine(info: CharInfo): string {
-  if (info.pursuing !== undefined) return `Year: Graduated | Major: ${info.major}.`
-  return `Year: ${yearLabel(info.year)} | Major: ${info.major}.${dormClause(info.dorm)}`
+/** What a character's heading carries in its parentheses: her age where known, then her pronouns. */
+export function headingTag(g: Gender, age?: number): string {
+  return age === undefined ? pronounTag(g) : `age ${age}, ${pronounTag(g)}`
 }
 
 /**
- * What a graduate is doing with her life now, and that she is nowhere he can meet her — or, while
- * `visiting`, that she is back for Homecoming.
+ * Their year and major, with the dorm clause in gender `g`'s pronoun; a graduate's year is that
+ * they graduated.
+ */
+export function yearMajorLine(info: CharInfo, g: Gender): string {
+  if (info.pursuing !== undefined) return `Year: Graduated | Major: ${info.major}.`
+  return `Year: ${yearLabel(info.year)} | Major: ${info.major}.${dormClause(info.dorm, g)}`
+}
+
+/**
+ * What a graduate is doing with their life now, and that they are nowhere he can meet them — or,
+ * while `visiting`, that they are back for Homecoming.
  */
 export function graduateLines(
-  firstName: string,
+  who: Pick<Character, 'firstName' | 'gender'>,
   info: CharInfo | undefined,
   visiting = false
 ): string[] {
   if (info?.pursuing === undefined) return []
-  const where = visiting ? HOMECOMING_VISIT_SENTENCE : 'She is out of town.'
+  const g = genderOf(who)
+  const where = visiting ? homecomingVisitSentence(g) : `${PRONOUNS[g].They} is out of town.`
   return [
-    `${firstName} graduated from Venus University, moved away from Veridan, and is now ${info.pursuing}. ${where}`
+    `${who.firstName} graduated from Venus University, moved away from Veridan, and is now ${info.pursuing}. ${where}`
   ]
 }
 
 /** Everything written about who a character *is*, shared by the cast block and the phone. */
-export function profileLines(character: Character, flags: CharFlags, castSize = 1): string[] {
+export function profileLines(
+  character: Character,
+  flags: CharFlags,
+  attractionOrCastSize: Attraction | number = attractionOf(character),
+  castSize = 1
+): string[] {
+  const attraction =
+    typeof attractionOrCastSize === 'number' ? attractionOf(character) : attractionOrCastSize
+  if (typeof attractionOrCastSize === 'number') castSize = attractionOrCastSize
   const lines: string[] = []
   if (character.personality) lines.push(character.personality)
   // A crowd of three or more gets the personality paragraph and nothing else.
   if (castSize < 3) {
     if (character.backstory) lines.push(`Backstory: ${character.backstory}`)
-    // Her love life only when he is involved with her and alone with her.
+    // The paragraph the contact profile shows him, her kinks only when he is involved with her
+    // and alone with her.
     const involved = flags.isLover || flags.hasCrush || flags.benefits
-    if (involved && castSize < 2) {
-      // The same paragraph the contact profile shows him.
-      const loveLife = loveLifeBlurb(character, flags)
-      if (loveLife) lines.push(`Love life: ${loveLife}`)
-    }
+    const loveLife = loveLifeBlurb(character, flags, attraction, involved && castSize < 2)
+    lines.push(`Love life: ${loveLife}`)
     if (character.likes.length > 0) lines.push(`Likes: ${character.likes.join(', ')}`)
     if (character.dislikes.length > 0) lines.push(`Dislikes: ${character.dislikes.join(', ')}`)
   }
@@ -930,7 +1003,7 @@ function newJobLine(firstName: string, job: CharJob | undefined, date: number): 
   if (!def) return []
   return [
     `${firstName} recently started a part-time job as a ${def.title} at ${def.employer},` +
-      ' and hasn\'t told the reader about it yet.'
+      " and hasn't told the reader about it yet."
   ]
 }
 
@@ -955,15 +1028,16 @@ export function dropsKnownTo(
   return notices.filter((notice) => enrolled.has(notice.code))
 }
 
-/** The one sentence each of those drops gets. */
+/** The one sentence each of those drops gets, in the character's own pronoun. */
 function droppedClassLines(
-  firstName: string,
+  who: Pick<Character, 'firstName' | 'gender'>,
   schedule: Record<number, string> | undefined,
   notices: readonly DroppedNotice[]
 ): string[] {
+  const they = pronounsOf(who).they
   return dropsKnownTo(schedule, notices).map(
     (notice) =>
-      `${firstName} found out you dropped ${notice.name} when she didn\'t see you on ${notice.day}.`
+      `${who.firstName} found out you dropped ${notice.name} when ${they} didn\'t see you on ${notice.day}.`
   )
 }
 
@@ -985,15 +1059,37 @@ export function addsAnnouncedBy(
   return notices.filter((notice) => notice.code === classCode)
 }
 
-/** The one sentence that add gets. */
+/** A transfer student walking into a class that met before she arrived. */
+export interface TransferEntrance extends Pick<Character, 'firstName' | 'gender'> {
+  /** The global slot she arrived in. */
+  transferredAt: number
+}
+
+/** The one line each transfer student's entrance gets, in her own pronouns. */
+function transferEntranceLines(entrances: readonly TransferEntrance[], season: Season): string[] {
+  return entrances.map((who) => {
+    const p = pronounsOf(who)
+    const on = formatGameDate(slotFromId(who.transferredAt).date, season)
+    return (
+      `${who.firstName} transferred to Venus University on ${on} and this is ${p.their} first time in the room.` +
+      ` ${p.They} is a new face to everybody here, and nobody has seen ${p.them} in this class before.`
+    )
+  })
+}
+
+/** The one line that add gets, catching him up on a project the class is already building. */
 function addedClassLines(
   classCode: string | null | undefined,
-  notices: readonly AddedNotice[]
+  notices: readonly AddedNotice[],
+  explainProject: boolean,
+  reader: ReaderPronouns
 ): string[] {
+  const r = readerAmongCast(reader)
   return addsAnnouncedBy(classCode, notices).map(
     (notice) =>
-      `The reader added ${notice.name} at add/drop and this is his first time in the room.` +
-      ' He is a new face to everybody here, and nobody has seen him in this class before.'
+      `The reader added ${notice.name} at add/drop and this is ${r.his} first time in the room.` +
+      ` ${r.He} is a new face to everybody here, and nobody has seen ${r.him} in this class before.` +
+      (explainProject ? ` Someone should explain the class project to ${r.him}.` : '')
   )
 }
 
@@ -1005,30 +1101,41 @@ export function memoryLines(
   character: Character,
   memories: readonly CharMemory[],
   textMemory: CharMemory | undefined,
-  season: Season
+  season: Season,
+  reader: ReaderPronouns = 'he'
 ): string[] {
   if (memories.length === 0) return []
   return [
     `${character.firstName}'s Memories:`,
     ...memories.map((entry) => {
       const desc = entry === textMemory ? overTextDesc(entry.desc) : entry.desc
-      return `- ${formatShortGameDate(entry.date, season)}: ${character.firstName} ${entry.type} that ${readerize(desc)}`
+      return `- ${formatShortGameDate(entry.date, season)}: ${character.firstName} ${entry.type} that ${readerize(desc, genderOf(character), reader)}`
     })
   ]
 }
 
-/** Her newest `budget` told secrets as one line, oldest first; none, or a budget of 0, nothing. */
+/**
+ * Her newest `budget` told secrets as one line, oldest first, saying she told them herself;
+ * none, or a budget of 0, nothing.
+ */
 export function secretLines(
+  firstName: string,
   told: readonly string[] | undefined,
   budget = DEFAULT_SECRET_BUDGET
 ): string[] {
   const shown = budget > 0 ? (told ?? []).slice(-budget) : []
-  return shown.length > 0 ? [`Secrets the reader knows: ${shown.join(' ')}`] : []
+  return shown.length > 0
+    ? [`Secrets ${firstName} has told the reader in the past: ${shown.join(' ')}`]
+    : []
 }
 
-/** The line that has the scene establish the secret she tells in it. */
-function establishLine(secret: string): string {
-  return `Establish this fact about the character: ${secret}`
+/** The line that has the opening establish the secret the one girl cast tells in it. */
+function establishLines(cast: readonly Character[], secret: string | null | undefined): string[] {
+  if (!secret || cast.length !== 1) return []
+  const [character] = cast
+  return [
+    `Establish this fact about ${charKeyOf(character.firstName, character.lastName)}: ${secret}`
+  ]
 }
 
 /** The player's own notes on her, verbatim as one element, closing her entry; none, nothing. */
@@ -1053,19 +1160,23 @@ function actionEnum(cast: readonly Character[], state: PromptState): string[] {
       for (const emotion of EMOTIONS) values.push(`sprite:${key},${emotion}_${outfit.suffix}`)
     }
   }
-  // A CG names no character: it belongs to whoever is alone on the stage, and is offered
-  // only while the stage is hers.
-  if (stockCgsAllowed(cast, state)) {
+  // A CG names no character: it belongs to whoever is alone on the stage, which the sanitizer
+  // holds it to. The enum carries the cast's CGs whoever is standing, so it holds for the scene.
+  if (!state.lessNsfwText && cast.some((character) => state.cgReady[character.charId])) {
     for (const position of STOCK_POSITIONS) values.push(cgAction(position))
   }
-  // The CGs of her own the girl alone on the stage is offered, under the names she is offered
-  // them by: the sanitizer reads a name against whoever stands alone.
-  for (const character of cast) {
-    for (const cg of cgsOfferedTo(character, cast, state)) {
-      values.push(`cg:${cg.name}`, `cg:${cg.name}_after`)
+  // The CGs of her own each girl is offered, under the names she is offered them by, once each
+  // where two share a name: the sanitizer reads a name against whoever stands alone.
+  const custom = new Set<string>()
+  if (!state.lessNsfwText) {
+    for (const character of cast) {
+      for (const cg of offeredCustomCgs(character, state.customCgReady[character.charId])) {
+        custom.add(`cg:${cg.name}`)
+        custom.add(`cg:${cg.name}_after`)
+      }
     }
   }
-  return values
+  return [...values, ...custom]
 }
 
 /**
@@ -1152,30 +1263,25 @@ function sceneSchema(
 
 /**
  * The system parts, shared by the three prose builders. They carry what never varies within a
- * playthrough: the persona, the JSON rules and the world.
+ * playthrough — the persona, the JSON rules and the world — and read neither the cast nor the
+ * stage.
  */
-function systemParts(
-  cast: readonly Character[],
-  state: PromptState,
-  setting: string
-): PromptPart[] {
+function systemParts(state: PromptState, setting: string): PromptPart[] {
   return [
     {
       id: 'persona',
       role: 'system',
-      text: scenePersonaFor(state.lessNsfwText, state.scenePersona, state.textEdits?.scene)
+      text: scenePersonaFor(
+        state.lessNsfwText,
+        state.scenePersona,
+        state.textEdits?.scene,
+        state.readerPronouns
+      )
     },
     {
       id: 'jsonRules',
       role: 'system',
-      text: jsonRules(
-        state.backgrounds,
-        stockCgsAllowed(cast, state),
-        cast.flatMap((character) => cgsOfferedTo(character, cast, state)),
-        castOutfitSets(cast, state),
-        cast.some((character) => offeredOf(character, state).length > 0),
-        cgReadyNames(cast, state)
-      ).join('\n')
+      text: jsonRules(state.backgrounds).join('\n')
     },
     { id: 'setting', role: 'system', text: ['SETTING', setting].join('\n') }
   ]
@@ -1258,9 +1364,7 @@ function nowBlock(cast: readonly Character[], state: PromptState): string[] {
     ...cast
       .filter(
         (character) =>
-          state.emotions[character.charId] &&
-          character !== onCg &&
-          !hidden.has(character.charId)
+          state.emotions[character.charId] && character !== onCg && !hidden.has(character.charId)
       )
       .map(
         (character) =>
@@ -1283,16 +1387,17 @@ function nowBlock(cast: readonly Character[], state: PromptState): string[] {
   ]
 }
 
-/** How each stock wardrobe a girl opens a created scene in is named. */
+/** How each stock wardrobe a character opens a created scene in is named, pronouns as tokens. */
 const OPENING_OUTFIT_WORDS: Record<StockOutfitSet, string> = {
-  pe: 'in her PE clothes',
-  swim: 'in her swimwear',
+  pe: 'in {their} PE clothes',
+  swim: 'in {their} swimwear',
   nude: 'naked'
 }
 
 /**
- * The wardrobe each girl opens a created scene in, one line apiece and only on its opening call:
- * the suffix her sprites carry until she changes, or her main outfit where the set is not offered.
+ * The wardrobe each character opens a created scene in, one line apiece and only on its opening
+ * call: the suffix their sprites carry until they change, or their main outfit where the set is
+ * not offered.
  */
 function openingOutfitLines(cast: readonly Character[], state: PromptState): string[] {
   const outfits = state.openingOutfits
@@ -1301,17 +1406,20 @@ function openingOutfitLines(cast: readonly Character[], state: PromptState): str
     const outfit = outfits[character.charId]
     if (!outfit) return []
     const name = character.firstName
-    const main = `${name} starts the scene in her main outfit, so use her unsuffixed sprites.`
-    if (outfit === 'default' || !state.outfitReady[character.charId]?.includes(outfit)) return [main]
+    const g = genderOf(character)
+    const p = PRONOUNS[g]
+    const main = `${name} starts the scene in ${p.their} main outfit, so use ${p.their} unsuffixed sprites.`
+    if (outfit === 'default' || !state.outfitReady[character.charId]?.includes(outfit))
+      return [main]
     if (isCustomOutfitSlot(outfit)) {
       const offered = offeredOf(character, state).find((entry) => entry.slot === outfit)
       if (!offered) return [main]
       return [
-        `${name} starts the scene in her ${offered.suffix} outfit, so use her "_${offered.suffix}" sprites until she changes.`
+        `${name} starts the scene in ${p.their} ${offered.suffix} outfit, so use ${p.their} "_${offered.suffix}" sprites until ${p.they} changes.`
       ]
     }
     return [
-      `${name} starts the scene ${OPENING_OUTFIT_WORDS[outfit]}, so use her "_${outfit}" sprites until she changes.`
+      `${name} starts the scene ${fillPronouns(OPENING_OUTFIT_WORDS[outfit], g)}, so use ${p.their} "_${outfit}" sprites until ${p.they} changes.`
     ]
   })
 }
@@ -1340,7 +1448,15 @@ function classBlock(state: PromptState): string[] {
   if (kind) lines.push(kind)
 
   // A new face in the room, ahead of everything about the term, and the faces missing from it.
-  lines.push(...addedClassLines(state.classCode, state.addedNotices ?? []))
+  // A showcase is the project being presented, so it is not explained to him there.
+  const added = addedClassLines(
+    state.classCode,
+    state.addedNotices ?? [],
+    kindOf(entry) === 'project' && !context?.isMidterm && !context?.isFinals,
+    state.readerPronouns
+  )
+  lines.push(...added)
+  lines.push(...transferEntranceLines(state.transferEntrances ?? [], state.calendar.season))
   lines.push(...outSickLines(state.outSick))
 
   if (!context) return [...lines, '']
@@ -1360,18 +1476,19 @@ function classBlock(state: PromptState): string[] {
 
   if (context.cancelled) {
     lines.push(
-      'The professor cancels today\'s class at the last second, so nobody learns anything today. Everyone in the room is suddenly free.'
+      "The professor cancels today's class at the last second, so nobody learns anything today. Everyone in the room is suddenly free."
     )
   }
 
   if (context.project) {
     const { progress, workedThisWeek } = context.project
-    // Not on a handback: the project is only being assigned today, so it has no standing yet.
-    if (context.index > 1 && !context.isHandback) {
+    // Not on a handback, nor on his first time in the room: the project is only being handed to
+    // him today, so it has no standing yet.
+    if (context.index > 1 && !context.isHandback && added.length === 0) {
       lines.push(
         workedThisWeek
           ? 'The reader has put time into the project since the last class.'
-          : 'The reader hasn\'t touched the project since the last class.',
+          : "The reader hasn't touched the project since the last class.",
         projectStandingLine(progress)
       )
     }
@@ -1438,9 +1555,10 @@ function lectureTurnLines(state: PromptState): string[] {
   // Syllabus week teaches nothing, a handback meeting has its own business, and a cancelled one
   // never starts.
   if (context.index <= 1 || context.isHandback || context.cancelled) return []
+  const r = readerAmongCast(state.readerPronouns)
   return [
-    'Since this is a lecture class, your scene should put the reader in the middle of the teaching: have the professor call on him, have a classmate put a question to him, or run a pop quiz.',
-    'Whichever you pick, he must come away knowing one concrete thing about the subject that no previous week of this class has covered.'
+    `Since this is a lecture class, your scene should put the reader in the middle of the teaching: have the professor call on ${r.him}, have a classmate put a question to ${r.him}, or run a pop quiz.`,
+    `Whichever you pick, ${r.he} must come away knowing one concrete thing about the subject that no previous week of this class has covered.`
   ]
 }
 
@@ -1462,7 +1580,7 @@ function projectLore(state: PromptState): string[] {
     [
       `${entry.name} (${entry.code}): ${fullDescriptionOf(entry)}${kind ? ` ${kind}` : ''}`,
       ...recapLines(entry.code, state.projectRecap ?? []),
-      ...workLines(entry.code, state.projectScene, state.calendar.season)
+      ...workLines(entry.code, state.projectScene, state.calendar.season, state.readerPronouns)
     ].join('\n')
   ]
 }
@@ -1474,7 +1592,8 @@ function projectLore(state: PromptState): string[] {
 function workLines(
   code: string,
   context: ProjectSceneContext | undefined,
-  season: Season
+  season: Season,
+  reader: ReaderPronouns
 ): string[] {
   if (!context) return []
   const last = context.lastSession
@@ -1482,7 +1601,7 @@ function workLines(
     `${code} PROJECT:`,
     ...(last?.summary
       ? [
-          `The reader last worked on his project on ${formatChatDivider(last.date, last.time, season)}: ${last.summary}`
+          `The reader last worked on ${readerWords(reader).his} project on ${formatChatDivider(last.date, last.time, season)}: ${last.summary}`
         ]
       : []),
     projectStandingLine(context.progress)
@@ -1550,10 +1669,11 @@ function characterLoreFor(
   state: PromptState,
   cast: readonly Character[]
 ): string[] {
-  const mentions = (state.mentions ?? []).filter((character) =>
-    // Skips a mention the scan already covers, and anyone the CAST block carries in full.
-    state.roster.includes(character) &&
-    !new RegExp(keyPattern(character.firstName, false), 'iu').test(scanned)
+  const mentions = (state.mentions ?? []).filter(
+    (character) =>
+      // Skips a mention the scan already covers, and anyone the CAST block carries in full.
+      state.roster.includes(character) &&
+      !new RegExp(keyPattern(character.firstName, false), 'iu').test(scanned)
   )
   const covered = new Set(mentions.map((character) => character.charId))
   const ambient = ambientLoreCharacters(state.roster, cast, state.npcRelationships).filter(
@@ -1562,26 +1682,32 @@ function characterLoreFor(
       !new RegExp(keyPattern(character.firstName, false), 'iu').test(scanned)
   )
   // Where each of them stands with the cast in the room.
-  const relations = { relationships: state.npcRelationships, present: cast }
+  const ctx = {
+    ...sceneLoreContext(state),
+    relations: { relationships: state.npcRelationships, present: cast }
+  }
   return [
-    ...characterLore(
-      scanned,
-      state.roster,
-      state.charInfo,
-      state.date,
-      relations,
-      state.upcomingPlans,
-      state.homecomingVisitor
-    ),
+    ...characterLore(scanned, state.roster, state.charInfo, state.date, state.calendar.season, ctx),
     ...characterLoreForIds(
       [...mentions, ...ambient],
       state.charInfo,
       state.date,
-      relations,
-      state.upcomingPlans,
-      state.homecomingVisitor
+      state.calendar.season,
+      ctx
     )
   ]
+}
+
+/** What a scene call's character entries read off its state, short of who they stand against. */
+function sceneLoreContext(state: PromptState): LoreContext {
+  return {
+    plans: state.upcomingPlans,
+    visitor: state.homecomingVisitor,
+    time: state.time,
+    springBreakAway: state.springBreakAway,
+    graduating: state.graduating ?? [],
+    readerPronouns: state.readerPronouns
+  }
 }
 
 /**
@@ -1608,8 +1734,8 @@ function loreScan(scanned: string, state: PromptState): string {
 }
 
 /**
- * The shell every cast scene call shares: the lorebook scan, the three context
- * blocks ahead of this turn's own material, and the response shape.
+ * The shell every cast scene call shares: the lorebook scan, the context blocks and this
+ * scene's JSON rules ahead of this turn's own material, and the response shape.
  */
 function castScenePrompt(
   cast: readonly Character[],
@@ -1644,11 +1770,12 @@ function castScenePrompt(
     rumor
   )
 
-  const system = systemParts(cast, state, setting)
+  const system = systemParts(state, setting)
   const { user, parts } = userOf([
     ['reader', readerBlock(state, reader)],
     ['cast', [...castBlock(cast, state, secret), '']],
     ['now', nowBlock(cast, state)],
+    ['sceneRules', sceneJsonRules(cast, state)],
     ['class', classBlock(state)],
     ['lorebook', lore],
     ['modLines', promptLines('scene', { cast, state, query: scan })],
@@ -1658,13 +1785,18 @@ function castScenePrompt(
   ])
 
   return {
-    ...modRequest('scene', { cast, state, query: scan }, {
-      system: systemOf(system),
-      user,
-      parts: [...system, ...parts],
-      schema: sceneSchema(state.backgrounds, cast, state, hasSummary, hasEndScene),
-      cacheKey: state.playthroughId
-    }),
+    ...modRequest(
+      'scene',
+      { cast, state, query: scan },
+      {
+        system: systemOf(system),
+        user,
+        parts: [...system, ...parts],
+        schema: sceneSchema(state.backgrounds, cast, state, hasSummary, hasEndScene),
+        thinking: 'scenes',
+        cacheKey: state.playthroughId
+      }
+    ),
     sceneSpot: sceneSpotOf(spot, cast)
   }
 }
@@ -1692,7 +1824,7 @@ function soFarBlocks(
 ): Pick<SceneTail, 'storySoFar' | 'sceneSoFar'> {
   return {
     storySoFar: summary ? ['STORY SO FAR', quoteSummary ? '"' + summary + '"' : summary, ''] : [],
-    sceneSoFar: ['SCENE SO FAR', '\'\'\'', ...stubs, '\'\'\'', '']
+    sceneSoFar: ['SCENE SO FAR', "'''", ...stubs, "'''", '']
   }
 }
 
@@ -1704,8 +1836,8 @@ function sceneSoFarBounds(
   lines: readonly string[]
 ): { header: number; open: number; close: number } | null {
   for (let i = lines.length - 2; i >= 0; i--) {
-    if (lines[i] !== 'SCENE SO FAR' || lines[i + 1] !== '\'\'\'') continue
-    const close = lines.indexOf('\'\'\'', i + 2)
+    if (lines[i] !== 'SCENE SO FAR' || lines[i + 1] !== "'''") continue
+    const close = lines.indexOf("'''", i + 2)
     return close === -1 ? null : { header: i, open: i + 1, close }
   }
   return null
@@ -1735,7 +1867,7 @@ export function ledgerStoryFallback(user: string, summary: string | null): strin
     ...lines.slice(0, at.header),
     // Relabelled with the content: a summary under `SCENE SO FAR` reads as a transcript.
     'STORY SO FAR',
-    '\'\'\'',
+    "'''",
     summary,
     ...lines.slice(at.close)
   ].join('\n')
@@ -1754,8 +1886,8 @@ export function buildScenePrompt(
     sceneText(state.textEdits?.scene, 'scene.opening'),
     // A created scene may open on a background the player picked, standing in NOW.
     state.createdScene && state.bg
-      ? 'Make sure the first line sets the bg to the Current bg in the NOW block, and DON\'t set end_scene yet.'
-      : 'Make sure to set a bg on the first line and DON\'t set end_scene yet.',
+      ? "Make sure the first line sets the bg to the Current bg in the NOW block, and DON't set end_scene yet."
+      : "Make sure to set a bg on the first line and DON't set end_scene yet.",
     ...lectureTurnLines(state),
     // The curveball and her present ride this call alone, as the slot's rumor does.
     ...openingEventLines(
@@ -1765,8 +1897,18 @@ export function buildScenePrompt(
         const character = cast.find((member) => member.charId === charId)
         return character ? charKeyOf(character.firstName, character.lastName) : null
       },
-      { date: state.date, time: state.time, season: state.calendar.season }
+      (charId) => genderOf(cast.find((member) => member.charId === charId)),
+      { date: state.date, time: state.time, season: state.calendar.season },
+      state.readerPronouns
     ),
+    // The secret the one girl cast tells in this scene, on this call alone.
+    ...establishLines(cast, state.sceneSecret),
+    // A redraft, on this call alone as well.
+    ...(state.redraft
+      ? [
+          "Plan out the scene you'd normally write for this, then scrap it and write a totally different one: a new angle, new twists, a new hook. Only the new scene goes in your reply, and everything above still applies."
+        ]
+      : []),
     '',
     `Reader's action: ${action}`
   ]
@@ -1795,7 +1937,10 @@ function soloJsonRules(backgrounds: BackgroundSets): string[] {
   return [
     'JSON RULES',
     'Every line is narration, so every "speaker" is the empty string ("").',
-    ...bgLines(backgrounds, 'Set "bg" on the first line, then leave it as "" unless the location changes. Only use these backgrounds:')
+    ...bgLines(
+      backgrounds,
+      'Set "bg" on the first line, then leave it as "" unless the location changes. Only use these backgrounds:'
+    )
   ]
 }
 
@@ -1818,9 +1963,8 @@ export function buildSoloPrompt(
         state.mentions ?? [],
         state.charInfo,
         state.date,
-        undefined,
-        state.upcomingPlans,
-        state.homecomingVisitor
+        state.calendar.season,
+        sceneLoreContext(state)
       ),
       ...recapLore(scanned, state.date, state.time, state.history, state.calendar.season)
     ],
@@ -1849,24 +1993,33 @@ export function buildSoloPrompt(
     ]
   ])
   const system: PromptPart[] = [
-    { id: 'persona', role: 'system', text: soloPersonaFor(state.lessNsfwText, state.textEdits?.global) },
+    {
+      id: 'persona',
+      role: 'system',
+      text: soloPersonaFor(state.lessNsfwText, state.textEdits?.global)
+    },
     { id: 'jsonRules', role: 'system', text: soloJsonRules(state.backgrounds).join('\n') },
     { id: 'setting', role: 'system', text: ['SETTING', setting].join('\n') }
   ]
 
   return {
-    ...modRequest('scene', { cast: [], state, query: action }, {
-      system: systemOf(system),
-      user,
-      parts: [...system, ...parts],
-      // No `end_scene`: the scene is over by construction.
-      schema: sceneSchema(state.backgrounds, [], state, true, false),
-      // Constant, like the ledger's: nothing above the seam varies by save.
-      cacheKey: 'solo',
-      // Routable: an hour by himself has nobody in it to be written badly, which is what
-      // keeps every other scene call off the secondary model.
-      kind: 'solo'
-    }),
+    ...modRequest(
+      'scene',
+      { cast: [], state, query: action },
+      {
+        system: systemOf(system),
+        user,
+        parts: [...system, ...parts],
+        // No `end_scene`: the scene is over by construction.
+        schema: sceneSchema(state.backgrounds, [], state, true, false),
+        // Constant, like the ledger's: nothing above the seam varies by save.
+        cacheKey: 'solo',
+        // Routable: an hour by himself has nobody in it to be written badly, which is what
+        // keeps every other scene call off the secondary model.
+        thinking: 'scenes',
+        kind: 'solo'
+      }
+    ),
     sceneSpot: sceneSpotOf('solo', [])
   }
 }
@@ -1943,6 +2096,26 @@ export function buildClosingPrompt(
   return castScenePrompt(cast, state, setting, reader, scan, tail, 'closing', true, false)
 }
 
+/** The example sentence the memory rule contrasts, in each set's own pronouns beside a character. */
+const MEMORY_VOICE_EXAMPLE: Record<ReaderPronouns, { whom: string; wrong: string }> = {
+  he: { whom: 'her', wrong: 'he lent her his notes' },
+  she: { whom: 'him', wrong: 'she lent him her notes' },
+  they: { whom: 'her', wrong: 'they lent her their notes' }
+}
+
+/**
+ * The three ledger rules on how a memory names the reader and the character it belongs to: its
+ * `desc` in the third person, and its `youDesc` the same memory spoken to the reader.
+ */
+export function memoryVoiceLines(reader: ReaderPronouns): string[] {
+  const example = MEMORY_VOICE_EXAMPLE[reader]
+  return [
+    `In "desc", call the reader "the reader" every time, never "you", ${readerWords(reader).list}: "the reader lent ${example.whom} the reader's notes", not "${example.wrong}".`,
+    'Only use "he", "she", "him", "her" or "his" for the character the memory belongs to, and call anybody else by name: "the reader left the party with Mina", not "the reader left the party with her".',
+    `Then write the same memory again in "youDesc", this time talking to the reader as "you": "you lent ${example.whom} your notes".`
+  ]
+}
+
 /** The two kinds of intimate act the ledger may report, each with the gloss RITA is given. */
 export const ACT_KINDS: ReadonlyArray<readonly [ActKind, string]> = [
   ['kiss', 'they kissed'],
@@ -1950,25 +2123,40 @@ export const ACT_KINDS: ReadonlyArray<readonly [ActKind, string]> = [
 ]
 
 /** The milestones the ledger may report, each with the gloss RITA is given. */
-const EVENT_GLOSS: ReadonlyArray<readonly [string, string]> = [
-  ['became_lovers', 'they agreed to be a couple in this scene'],
-  ['broke_up', 'their relationship ended in this scene'],
-  ['friendzoned_by_reader', 'the reader turned her confession down or made it clear they\'re just friends'],
-  ['friendzoned_reader', 'she turned the reader\'s confession down or made it clear they\'re just friends'],
-  [
-    'gave_contact_info',
-    'she gave the reader a way to reach her later or the reader gave his contact info: a phone number, email, Bunnyboard, or social media handle. Telling him where she lives or inviting him somewhere later also counts. Mentioning Bunnyboard in passing, or a campus or professor email does not count.'
-  ],
-  [
-    'unblocked',
-    'she had the reader blocked on Bunnyboard and agreed in this scene to unblock him — only report it if the CAST block says she has him blocked'
-  ],
-  [
-    'agreed_to_harem',
-    'she agreed in this scene to an open relationship and/or to share the reader with other girls, and not to be jealous about them'
+function eventGlossOf(reader: ReaderPronouns): ReadonlyArray<readonly [string, string]> {
+  const r = readerAmongCast(reader)
+  return [
+    ['became_lovers', 'they agreed to be a couple in this scene'],
+    ['broke_up', 'their relationship ended in this scene'],
+    [
+      'friendzoned_by_reader',
+      "the reader turned the character's confession down or made it clear they're just friends"
+    ],
+    [
+      'friendzoned_reader',
+      "the character turned the reader's confession down or made it clear they're just friends"
+    ],
+    [
+      'gave_contact_info',
+      `the character gave the reader a way to reach them later or the reader gave ${r.his} contact info: a phone number, email, Bunnyboard, or social media handle. Telling ${r.him} where they live or inviting ${r.him} somewhere later also counts. Mentioning Bunnyboard in passing, or a campus or professor email does not count.`
+    ],
+    [
+      'unblocked',
+      `the character had the reader blocked on Bunnyboard and agreed in this scene to unblock ${r.him} — only report it if the CAST block says they have ${r.him} blocked`
+    ],
+    [
+      'agreed_to_harem',
+      'the character agreed in this scene to an open relationship and/or to share the reader with others, and not to be jealous about them'
+    ],
+    [
+      'agreed_to_closed',
+      'the character, a lover who had agreed to share the reader, agreed in this scene that the two of them see only each other from now on'
+    ]
   ]
-]
+}
 
+/** The ledger's milestone keys, which do not vary with the reader. */
+const EVENT_KEYS = eventGlossOf('he').map(([key]) => key)
 
 /**
  * Builds the scene ledger's `LedgerResponse` schema — memories, milestones, stats,
@@ -2054,11 +2242,12 @@ function ledgerSchema(
         items: {
           type: 'object',
           additionalProperties: false,
-          required: ['charKey', 'type', 'desc'],
+          required: ['charKey', 'type', 'desc', 'youDesc'],
           properties: {
             charKey,
             type: memoryType,
-            desc: { type: 'string' }
+            desc: { type: 'string' },
+            youDesc: { type: 'string' }
           }
         }
       },
@@ -2070,7 +2259,7 @@ function ledgerSchema(
           required: ['charKey', 'event'],
           properties: {
             charKey,
-            event: { type: 'string', enum: EVENT_GLOSS.map(([key]) => key) }
+            event: { type: 'string', enum: EVENT_KEYS }
           }
         }
       },
@@ -2093,13 +2282,14 @@ function ledgerSchema(
 }
 
 /** The `STATS` section, in its two forms. */
-function statsSection(single: boolean): string[] {
+function statsSection(single: boolean, reader: ReaderPronouns): string[] {
+  const r = readerWords(reader)
   return [
     'STATS',
     single
-      ? 'Say which ONE of the reader\'s stats this scene exercised the most.'
-      : 'Say which of the reader\'s stats this scene actually exercised.',
-    'Set Brain to true if he worked on his smarts, Body to true if he worked on his fitness, and Heart to true if he worked on his charisma or social skills.',
+      ? "Say which ONE of the reader's stats this scene exercised the most."
+      : "Say which of the reader's stats this scene actually exercised.",
+    `Set Brain to true if ${r.he} worked on ${r.his} smarts, Body to true if ${r.he} worked on ${r.his} fitness, and Heart to true if ${r.he} worked on ${r.his} charisma or social skills.`,
     single
       ? 'Set at most ONE of the three to true and the other two to false. Never more than one. All three false is a perfectly good answer — an hour that exercised nothing exercised nothing.'
       : 'Set a stat to false if the scene did not exercise it. All three false is a perfectly good answer — an hour spent lazing around exercised nothing.',
@@ -2151,24 +2341,26 @@ export function buildLedgerPrompt(
   const castStats = cast.length > 0 && (!classScene || cancelled) && state.jobId === null
   // No cast, no plans; a plan settled by phone is the texting ledger's.
   const wantPlans = cast.length > 0
+  const r = readerWords(state.readerPronouns)
+  const rf = readerAmongCast(state.readerPronouns)
 
   const preamble = [
     'YOUR TASK',
-    'Hey Rita! Let\'s take the scene so far and create some notes for us to reference later.',
+    "Hey Rita! Let's take the scene so far and create some notes for us to reference later.",
     '',
     // The reader's balance is never in this request.
     'MONEY',
     'Report the total dollars the reader personally spent in this scene as a whole number.',
-    'Charge him even when no price was named. Infer a reasonable price for modern day USA.',
+    `Charge ${r.him} even when no price was named. Infer a reasonable price for modern day USA.`,
     'A gift the reader bought before this scene was already paid for and is not an expense of this scene.',
-    'Report 0 when the scene cost him nothing.',
+    `Report 0 when the scene cost ${r.him} nothing.`,
     '',
     // Always present, so it sits above the block the cast swaps.
     'EXPULSION',
-    'Say whether the reader was CAUGHT doing something in this scene that a university would expel him for.',
+    `Say whether the reader was CAUGHT doing something in this scene that a university would expel ${r.him} for.`,
     'Expellable offenses include: any crime (theft, assault, sexual offenses, dealing drugs, arson, breaking into somewhere, carrying a weapon), cheating on an exam or plagiarizing work, forging university documents or grades, hazing, and serious harassment or stalking.',
-    'Set expelled to true ONLY if he was caught. Caught means somebody who would report him found out during this scene — campus staff or security, the police, a professor, or a victim or witness who saw plainly what he did.',
-    'If he did something expellable and got away with it — nobody saw, nobody found out, he covered it up, or the only people who know would never turn him in — then he was NOT caught, and expelled is false.',
+    `Set expelled to true ONLY if ${r.he} was caught. Caught means somebody who would report ${r.him} found out during this scene — campus staff or security, the police, a professor, or a victim or witness who saw plainly what ${r.he} did.`,
+    `If ${r.he} did something expellable and got away with it — nobody saw, nobody found out, ${r.he} covered it up, or the only people who know would never turn ${r.him} in — then ${r.he} was NOT caught, and expelled is false.`,
     'False is the right answer for almost every scene.',
     '',
     // Above the other conditional sections: it is on every scene with a cast.
@@ -2180,38 +2372,38 @@ export function buildLedgerPrompt(
           'MEMORIES',
           'Write a single memory of what the character should still remember weeks from now.',
           'Each desc completes the sentence "<Name> <type> that ...", in the past tense, e.g. "the reader helped her carry books".',
-          'Call the reader "the reader" every time, never "you", "he" or "him": "the reader lent her the reader\'s notes", not "he lent her his notes".',
-          'If a scene was uneventful for someone, give her nothing.',
+          ...memoryVoiceLines(state.readerPronouns),
+          'If a scene was uneventful for someone, give them nothing.',
           '',
           'EVENTS',
           'List any of these milestones that actually happened IN THIS SCENE:',
-          ...EVENT_GLOSS.map(([key, gloss]) => `- ${key}: ${gloss}`),
+          ...eventGlossOf(state.readerPronouns).map(([key, gloss]) => `- ${key}: ${gloss}`),
           'A milestone that did not happen this scene is simply left out. If one happened again — they agreed to be a couple again after a breakup — report it again.',
           'An empty "events" list is the ordinary answer and it is always allowed. Meeting for the first time, getting along, opening up or helping each other out is not a milestone.',
           '',
           'ACTS',
           'Report every kiss and every time the reader slept with somebody in this scene.',
           ...ACT_KINDS.map(([kind, gloss]) => `- kind "${kind}": ${gloss}`),
-          'One row per act, and "chars" is every girl who was in that act with him:',
-          '- With one girl on her own: one row naming her.',
-          '- With two or more girls at the same time — a threesome, a shared kiss, a girl joining in while he is with another: ONE row naming all of them. Never split it into a row per girl.',
-          '- With two girls separately — different moments, or different places: one row for each, naming one girl.',
-          'Repeats do not add rows: however many times the same girls kissed, that is one "kiss" row, and sleeping together is its own "sex" row beside it.',
-          '"inPublic" is true if anybody not taking part could have seen it — a passerby, somebody else in the room, a crowd — and false only when they were alone and out of sight. If the same girls were seen once and unseen once, say true.',
+          `One row per act, and "chars" is every character who was in that act with ${rf.him}:`,
+          '- With one character on their own: one row naming them.',
+          `- With two or more characters at the same time — a threesome, a shared kiss, somebody joining in while ${rf.he} is with another: ONE row naming all of them. Never split it into a row per character.`,
+          '- With two characters separately — different moments, or different places: one row for each, naming one character.',
+          'Repeats do not add rows: however many times the same characters kissed, that is one "kiss" row, and sleeping together is its own "sex" row beside it.',
+          '"inPublic" is true if anybody not taking part could have seen it — a passerby, somebody else in the room, a crowd — and false only when they were alone and out of sight. If the same characters were seen once and unseen once, say true.',
           'An empty "acts" list is the ordinary answer.',
           'Examples, for a cast of "mina_okafor — Mina Okafor" and "hazel_kim — Hazel Kim":',
-          'SCENE he kisses Mina in the library, and later that hour kisses her again in the stacks',
+          `SCENE ${rf.he} kisses Mina in the library, and later that hour kisses her again in the stacks`,
           '{"acts":[{"kind":"kiss","inPublic":true,"chars":["mina_okafor"]}]}',
-          'SCENE Mina and Hazel both go to bed with him in his room, the three of them together',
+          `SCENE Mina and Hazel both go to bed with ${rf.him} in ${rf.his} room, the three of them together`,
           '{"acts":[{"kind":"sex","inPublic":false,"chars":["mina_okafor","hazel_kim"]}]}',
-          'SCENE he kisses Hazel goodbye at the door, then sleeps with Mina after Hazel has left',
+          `SCENE ${rf.he} kisses Hazel goodbye at the door, then sleeps with Mina after Hazel has left`,
           '{"acts":[{"kind":"kiss","inPublic":true,"chars":["hazel_kim"]},{"kind":"sex","inPublic":false,"chars":["mina_okafor"]}]}',
           'SCENE they study together and nothing happens',
           '{"acts":[]}',
           '',
-          ...(castStats ? statsSection(true) : [])
+          ...(castStats ? statsSection(true, state.readerPronouns) : [])
         ]
-      : statsSection(false)),
+      : statsSection(false, state.readerPronouns)),
     // The rarer branch sits lower, so the common case shares the longest prefix.
     ...(classScene
       ? [
@@ -2248,20 +2440,25 @@ export function buildLedgerPrompt(
     '',
     // Last: the block that varies most.
     'SCENE SO FAR',
-    '\'\'\'',
+    "'''",
     ...stubs,
-    '\'\'\'',
+    "'''",
     ''
   ].join('\n')
 
-  return modRequest('ledger', { state, charKeys }, {
-    system: soloPersonaFor(state.lessNsfwText, state.textEdits?.global),
-    user: `${preamble}\n${rest}`,
-    schema: ledgerSchema(charKeys, rosterKeys, classScene, castStats, recap),
-    // Constant, not the playthrough: nothing above the seam varies by save.
-    cacheKey: 'ledger',
-    logFrom: preamble.length + 1,
-    // The bookkeeping is judged better at high, whatever the setting says.
-    minThinking: 'high'
-  })
+  return modRequest(
+    'ledger',
+    { state, charKeys },
+    {
+      system: soloPersonaFor(state.lessNsfwText, state.textEdits?.global),
+      user: `${preamble}\n${rest}`,
+      schema: ledgerSchema(charKeys, rosterKeys, classScene, castStats, recap),
+      // Constant, not the playthrough: nothing above the seam varies by save.
+      cacheKey: 'ledger',
+      thinking: 'ledger',
+      logFrom: preamble.length + 1
+    }
+  )
 }
+
+export { LEDGER_PERSONA, personaFor } from './promptBlocks'

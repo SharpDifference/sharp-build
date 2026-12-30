@@ -1,3 +1,4 @@
+import type { OpeningPlayback } from './opening'
 import type { ReckoningState } from './reckoning'
 import type { EchoState } from './echo'
 import type { StoryMemory, StoryRecallRequest } from './storyMemory'
@@ -6,7 +7,14 @@ import type { MeanwhileStore } from './meanwhile'
 /** Shared on-disk schema and IPC result types. */
 
 // Type-only, so the import cycles erase: most of these modules import back from here.
-import type { EndpointServiceTier, ProviderApi, ServiceTier, ThinkingLevel } from './providers'
+import type {
+  EndpointServiceTier,
+  ProviderApi,
+  ServiceTier,
+  ThinkingLevel,
+  ThinkingRow,
+  ThinkingRowLevels
+} from './providers'
 import type { LedgerStats, PlayerStats, StatKey, StatTier } from './playerStats'
 import type { ClassDifficulty, ClassKind, ExamPeriod, Professor } from './academics'
 import type { CharacterTrait } from './traits'
@@ -14,18 +22,26 @@ import type { ModCarryFields } from './modCarry'
 import type { ModPlaythroughFields } from './mods'
 import type { PostComment } from './postComments'
 import type { GiftPreferences, GiftReaction } from './shop'
-import type { NpcFriendship, NpcRelationshipMap, NpcSlotOverlay } from './npcRelationships'
+import type {
+  NpcAdviceOutcome,
+  NpcCouple,
+  NpcFriendship,
+  NpcRelationshipMap,
+  NpcSlotOverlay
+} from './npcRelationships'
 import type { PromptKind } from './promptKinds'
 import type { RumorPassOutcome } from './rumors'
 import type { DormId } from './dorms'
 import type { SceneRelation } from './sceneCreator'
+import type { ReaderPronouns } from './gender'
 import type { AudioGroup } from './audio'
 import type { GameReplays } from './replays'
 import type { ComfyGpu } from './setupManifest'
 import type { ComfyModelPicks, ComfySource } from './comfyModels'
 import type { Weather } from './weather'
 import type { ReaderTallies } from './tallies'
-import type { PromptEdit } from './imagePrompt'
+import type { KeptEdit } from './regenTags'
+import type { DefaultTagGroup } from './defaultTags'
 import type { SceneEventId } from './sceneEvents'
 import type { PromptPart, SceneSpotTag } from './promptText'
 
@@ -71,10 +87,9 @@ export interface StructuredRequest {
    * Absent on every call that is never routed, which is most of them.
    */
   kind?: PromptKind
-  /**
-   * The least effort this call runs at — a stored level below it is raised to it; absent on
-   * every call that takes the setting as it is.
-   */
+  /** The Settings row or fixed level. Older mods without one use the Scenes row. */
+  thinking?: ThinkingRow | ThinkingLevel
+  /** Legacy mod requests may still raise the selected level to this minimum. */
   minThinking?: ThinkingLevel
   /** Images attached to the user turn, base64 without the `data:` prefix. */
   images?: ReferenceImage[]
@@ -84,6 +99,11 @@ export interface StructuredRequest {
    * before. Absent logs the whole message.
    */
   logFrom?: number
+  /**
+   * A ceiling on this call's reply cap: the lower of it and the cap the call would carry anyway is
+   * sent. Absent leaves that cap as it is.
+   */
+  maxOutputTokens?: number
   /** Local-only: the parts a scene builder emitted, each found verbatim in `system` or `user`. */
   parts?: PromptPart[]
   /** Local-only: which scene call a builder made and who is in it. */
@@ -176,6 +196,8 @@ export interface CustomCg {
   voice?: CgVoice
   /** The act loop its main image plays; omitted means `sex`. */
   sfx?: CgSfx
+  /** The position LoRA both images are drawn through after hers; omitted where it has none. */
+  lora?: CharacterLora
 }
 
 /**
@@ -221,11 +243,11 @@ export interface WardrobeFixImage {
 }
 
 /**
- * What one hand fix rendered: the re-detailed hand cut out of the frame, and the
+ * What one hand fix or repaint rendered: what was redrawn, cut out of the frame, and the
  * region it changed. The renderer clears the region on each sprite and lays the cutout in it,
  * so an old blob finger goes where the new hand has a gap.
  */
-export interface HandFixResult {
+export interface RegionFixResult {
   cutout: Uint8Array<ArrayBuffer>
   region: Uint8Array<ArrayBuffer>
 }
@@ -344,6 +366,26 @@ export interface CharacterBrief {
   lora?: CharacterLoraBrief
 }
 
+/** Which of the two kinds of character one is, read off her record by `genderOf`. */
+export type Gender = 'female' | 'male'
+
+/**
+ * How one gender of character takes to the reader in a playthrough: never attracted, attracted
+ * as her sexuality has it, attracted whatever it says, or attracted to everybody at all — the
+ * reader and every other character.
+ */
+export type RomanceLevel = 'none' | 'sexuality' | 'all' | 'everyone'
+
+/**
+ * Which genders the reader may romance in a playthrough, one level for each, and whether the
+ * characters may fall for and date each other: `npcRomance` is `false` where they may not, and
+ * absent where they may.
+ */
+export type RomanceSetting = Record<Gender, RomanceLevel> & { npcRomance?: false }
+
+/** Which genders a character is attracted to; at least one is true. */
+export type Attraction = Record<Gender, boolean>
+
 /** On-disk character definition — `/data/characters/{charId}/character.json`. */
 export interface Character {
   schemaVersion: 3
@@ -356,16 +398,26 @@ export interface Character {
   charId: string
   firstName: string
   lastName: string
+  /**
+   * Written only for a male character; absent reads as female. Set when the character is
+   * created and never changed.
+   */
+  gender?: 'male'
   /** One woven prose profile: presentation, true self, desire, flaw, quirks. */
   personality: string
   behavior: CharacterBehavior
   /** One formative thing in her past and how it still moves her. */
   backstory: string
-  /** Her love life, in four fields. */
+  /** Her love life, in five fields. */
   datingHistory: string
   datingPreference: string
   kinks: string
   isVirgin: boolean
+  /**
+   * Who she is attracted to, written only where it is not the other gender alone; absent reads
+   * as that. A playthrough settles its own copy at New Game.
+   */
+  attractedTo?: Attraction
   /**
    * What she is drawn to and what puts her off — her tastes in food, drink, media and how she
    * spends her time, and the things that get under her skin.
@@ -435,7 +487,7 @@ export interface Character {
    * Every group each regenerate button last sent, whole, keyed by what it renders; the modal
    * reopens on it. Omitted where no button has sent any.
    */
-  regenTags?: Partial<Record<RegenTarget, PromptEdit>>
+  regenTags?: Partial<Record<RegenTarget, KeptEdit>>
   /**
    * The LLM-written continuation of `ROOM_PROMPT_PREFIX` (shared/room.ts): her dorm room,
    * described for the cloud image model.
@@ -457,6 +509,14 @@ export interface Character {
    * absent on the shipped cast and on files written before the field, which read as oldest.
    */
   updatedAt?: number
+}
+
+/** What one Import character ZIP adopted: one character, or every member of a pack that passed. */
+export interface CharacterImport {
+  /** In the order they were adopted. */
+  characters: Character[]
+  /** The one error naming every pack member that was refused; `null` where none was. */
+  refused: AppError | null
 }
 
 /** A fresh generation seed. Inside 2^53 so it survives JSON without precision loss. */
@@ -728,6 +788,7 @@ export type RelationshipEvent =
   | 'gave_contact_info'
   | 'unblocked'
   | 'agreed_to_harem'
+  | 'agreed_to_closed'
 
 /** A character's standing part-time job. */
 export interface CharJob {
@@ -806,6 +867,39 @@ export interface CharProfile extends CharSchedule {
   intake?: Season
   /** What she is doing since she graduated, one short phrase; present exactly on a graduate. */
   pursuing?: string
+  /**
+   * Who she is attracted to, as her record had it when she joined the playthrough; absent on a
+   * record written before it was kept, which reads her record instead.
+   */
+  attractedTo?: Attraction
+  /**
+   * The global slot (`globalSlotOf`) she transferred in at, mid-semester; present only through the
+   * semester she arrived in.
+   */
+  transferredAt?: number
+}
+
+/**
+ * A character who transferred in mid-semester: the settled half the record would hold for her,
+ * kept on the save since the record is never rewritten mid-semester.
+ */
+export interface Transfer {
+  charId: string
+  profile: CharProfile
+  /** The classes generated for her, slotted and decorated, by code; absent where none were. */
+  classes?: Record<string, ClassEntry>
+}
+
+/**
+ * A transfer picked from the landing and dealt in full, waiting for the next slot boundary to
+ * admit her onto the roster.
+ */
+export interface PendingTransfer {
+  charId: string
+  profile: CharProfile
+  state: CharState
+  /** The classes generated for her, slotted and decorated, by code; absent where none were. */
+  classes?: Record<string, ClassEntry>
 }
 
 /** The half a playthrough accumulates — what every save file carries about her. */
@@ -994,8 +1088,29 @@ export const INVITE_KINDS = ['herRoom', 'study', 'hisRoom', 'outing', 'everyday'
 /** One of {@link INVITE_KINDS}. */
 export type InviteKind = (typeof INVITE_KINDS)[number]
 
+/** A photo the reader sends, with any caption kept separately in the message text. */
+export type OutgoingPhoto =
+  | { kind: 'description'; description: string }
+  | { kind: 'image'; file: string; description?: string }
+
+export const OUTGOING_PHOTO_DESCRIPTION_LIMIT = 4000
+export const OUTGOING_PHOTO_FILE_LIMIT = 20 * 1024 * 1024
+
 /** One Bunnyboard text message. */
 export interface ChatMessage {
+  /** A held reply is still being written for this player text. */
+  awaitingReply?: true
+  /** The contact read this text in person before sending a reply. */
+  readByContact?: true
+  /** Delivered when the morning opens, after any late-night hold on this slot. */
+  afterNight?: true
+  /** Already included in a completed texting ledger. */
+  ledgered?: true
+  /** The reader's Yes to a meet-up, worded by a mod: read as soon as it is sent. */
+  accepted?: true
+  /** Sent late on the night preceding its stored slot. */
+  late?: true
+  outgoingPhoto?: OutgoingPhoto
   /** Optional response grouping retained by the Text Regeneration mod. */
   exReplyTo?: string
   /**
@@ -1025,8 +1140,37 @@ export interface ChatMessage {
   inviteKind?: InviteKind
 }
 
+/** The unread-by-reply part of a thread that a contact saw just before meeting the reader. */
+export interface OwedReply {
+  firstPlayerId: string
+  lastPlayerId: string
+  seenAt: { date: number; time: TimeSlot }
+}
+
 /** One Bunnyboard conversation with a contact, keyed by her charId. */
 export interface Conversation {
+  owedReply?: OwedReply
+  deferredLove?: LoveText & { taken?: true; later?: true }
+  /** A held reply's later offer waits behind its plan reminder. */
+  queuedMeetup?: { date: number; time: TimeSlot; description: string; from: { date: number; time: TimeSlot } }
+  /** Pending delivery, including messages appended by mods after the reply. */
+  heldReply?: {
+    asleep?: true
+    /** The half when the contact was away from the phone. */
+    away?: TimeSlot
+    /** Legacy save data from when replies waited through a shared class. */
+    afterClass?: { date: number; time: TimeSlot; code: string }
+    /** Legacy save data from when replies waited through the sending slot. */
+    afterCommitment?: { date: number; time: TimeSlot }
+    /** A later meet-up revealed with the reply. */
+    meetup?: { date: number; time: TimeSlot; description: string }
+    until: { date: number; time: TimeSlot }
+    firstPlayerId: string
+    messageIds: string[]
+    opened?: true
+    blocked?: true
+    summary?: string
+  }
   /** Summary before the last generated reply; retained while its mod is disabled. */
   exTextBase?: { replyTo: string; summary: string | null; regenerable?: boolean }
   charId: string
@@ -1041,14 +1185,43 @@ export interface Conversation {
   /** Rolling recap of the texting so far — prior summary + recent messages, merged. */
   summary: string | null
   /**
-   * Her unanswered ask-out; judged at the next slot boundary if still up. `occasionId` is the
-   * occasion she asked him to, when she asked him to one, so a decline is filed against it.
+   * A meet-up awaiting the reader's answer, with an occasion on contact invitations where relevant.
+   * A reader-owned meet-up can also record a follow-up after dismissal.
    */
-  pendingHangout?: { description: string; dismissed?: boolean; occasionId?: string }
+  pendingHangout?: {
+    description: string
+    dismissed?: boolean
+    occasionId?: string
+    mine?: true
+    followedUp?: true
+    at?: { date: number; time: TimeSlot }
+  }
+  /**
+   * Her vent about her partner, or her question about her crush, standing its three answers
+   * under her thread until he picks one; `answer` is the pick the slot's ending acts on. Gone at
+   * the boundary, and at a scene start that found it unanswered.
+   */
+  advice?: ConversationAdvice
   /** Invitations of hers he has not accepted in a row; absent at none. */
   declined?: number
   /** A lover he turned down by text, whose memory of it is still owed. */
   turnedDown?: true
+}
+
+/** A love-life text standing its answers: `about` is her partner for a vent, her crush otherwise. */
+export interface ConversationAdvice {
+  kind: 'vent' | 'crush'
+  about: string
+  answer?: 'breakUp' | 'talk' | 'yes' | 'no'
+}
+
+/**
+ * What a love-life text is about: a vent about her partner, a question about her crush, or how
+ * the reader's advice on either went. `about` is the other one's charId.
+ */
+export interface LoveText {
+  kind: 'vent' | 'crush' | 'together' | 'turnedDown' | 'brokeUp'
+  about: string
 }
 
 /** The Bunnyboard app's persisted state. */
@@ -1079,6 +1252,8 @@ export function emptyBunnyboard(): BunnyboardState {
  * classifier's question.
  */
 export interface TextingResponse {
+  /** Visual memory of a reader-supplied image. */
+  outgoingPhotoDescription?: string
   /** The character's reply — one long text or several short ones. */
   messages: string[]
   /** Prior summary + the recent messages, rolled into one recap. */
@@ -1280,6 +1455,8 @@ export interface SceneSummaryMark {
 
 /** Mid-scene save/rewind snapshot — of a drained scene or a queued reply. */
 export interface SceneState {
+  /** A resumable slot opening, independent of scene bookkeeping. */
+  slotOpening?: OpeningPlayback
   /** Optional interactive training chosen before this scene was cast. */
   activity?: import('./slotActivity').SlotActivity
   /** What mods keep with this scene, under fields they declare on `ModSceneFields`. */
@@ -1366,6 +1543,11 @@ export interface SceneState {
    */
   turnedDownInvites?: string[]
   /**
+   * The charIds who vented to him by text and got no answer before this scene, whose texting
+   * memory of it the scene start filed, said once each at its ending; absent when there were none.
+   */
+  ignoredVents?: string[]
+  /**
    * The employer whose premises this scene is set on because a *character* is working there,
    * or absent when it is not one.
    */
@@ -1396,6 +1578,8 @@ export interface SceneState {
   event?: SceneEvent
   /** The present a girl brings him in this scene, or absent when nobody does. */
   receivedGift?: ReceivedGift
+  /** The scene's opening was asked for a totally different take, or absent when it was not. */
+  redraft?: true
   /** The exam being sat, or absent when the slot is an ordinary scene. */
   quiz?: QuizState
   /** The line last shown, so resuming doesn't land on an empty dialogue box. */
@@ -1438,7 +1622,19 @@ export interface SlotRumor {
 
 /** Everything the slot opening needs, produced once at the previous scene's end. */
 export interface SlotOpening {
-  /** The narration, as playback lines — the action prompt included. */
+  /** Answers banked for their first eligible opening, with the debt identity used at delivery. */
+  owedReplies?: SlotIntroResponse['owedReplies']
+  owedReplyAttempts?: Record<string, string>
+  owedMeetups?: Record<string, NonNullable<NonNullable<Conversation['heldReply']>['meetup']>>
+  /** An answer the plan's own reminder carries. */
+  foldedOwedReplies?: Record<string, string>
+  /** Love-life texts postponed by an already written reply. */
+  deferredLoveTexts?: Record<string, NonNullable<Conversation['deferredLove']>>
+  /** The written reply, including fields added by mods. */
+  reply?: Record<string, unknown>
+  /** Each playback page’s index in reply.lines; authored leading pages use zero. */
+  lineIndices?: number[]
+  /** Opening playback pages, before the landing’s own question. */
   lines: SceneLine[]
   /** The invitations the opening rolled, delivered to the phone at step 1. */
   hangouts: SlotIntroResponse['hangouts']
@@ -1479,6 +1675,12 @@ export interface SlotOpening {
   /** The texts the graduate back for Homecoming wrote to say she is in town, delivered at step 1. */
   homecomingTexts?: SlotIntroResponse['homecomingTexts']
   /**
+   * Which of the {@link reachOuts} are about somebody's love life, by charKey: one venting about
+   * her partner or asking about her crush, whose thread then stands the reader's answers, or one
+   * saying how his advice went. Absent for an opening with none.
+   */
+  loveTexts?: Record<string, LoveText>
+  /**
    * Who leaves campus for spring break, picked by the ending whose next slot is the first on or
    * after the notice and assigned by the boundary. Absent on every other opening.
    */
@@ -1512,8 +1714,25 @@ export interface SlotOpening {
 }
 
 /** A {@link SlotOpening} an ending banked: the three settles it rolled are always on it. */
+/** Inputs the next opening keeps while a late-night hold delays its narration. */
+export interface DeferredOpeningNotes {
+  newTransfers: number
+  love: {
+    argued: readonly Pick<NpcCouple, 'a' | 'b'>[]
+    outcomes: readonly NpcAdviceOutcome[]
+  }
+  /** The lovers left whose breakup texts the morning's opening writes. */
+  breakups?: readonly BreakupOwed[]
+}
+
 export type BankedOpening = SlotOpening &
-  Required<Pick<SlotOpening, 'rumorPass' | 'crushes' | 'npcRelationships'>>
+  Required<Pick<SlotOpening, 'rumorPass' | 'crushes' | 'npcRelationships'>> & {
+    /** Only boundary results are ready; a held night writes the narration when it ends. */
+    deferred?: true
+    openingNotes?: DeferredOpeningNotes
+    /** The scene ledger this opening follows; absent on older saves. */
+    ledger?: LedgerResponse | null
+  }
 
 /** The slot's texting-ledger reply, paid for mid-scene and held until the ending merges it. */
 export interface BankedTextLedger {
@@ -1539,8 +1758,27 @@ export interface ModSlice {
   data: unknown
 }
 
+/** A lover the reader left by starting to date somebody else, and the girl he left her for. */
+export interface BreakupOwed {
+  charId: string
+  forCharId: string
+}
+
 /** On-disk save file — `/data/saves/{playthroughId}/{saveId}.json`. */
 export interface NativeGameSave {
+  /** The late night this save opens on, used only for its listing and thumbnail. */
+  heldNight?: { date: number; time: TimeSlot }
+  /** The chat clock whose shown messages have already contributed to unread counts. */
+  chatShownThrough?: { date: number; time: TimeSlot; night?: true }
+  /**
+   * A late-night hold's texting ledger, paid for once its row was picked: reloading the night
+   * reuses it when the night's texts are still the ones it read.
+   */
+  heldNightLedger?: BankedTextLedger
+  /** The opening inputs retained across a held night and its reloads. */
+  heldNightOpening?: DeferredOpeningNotes
+  /** The morning opening a finished night wrote, opened on load instead of being written again. */
+  morningOpening?: SlotOpening
   schemaVersion: 13
   /**
    * The playthrough this save belongs to. Derived from the containing folder
@@ -1578,8 +1816,18 @@ export interface NativeGameSave {
   /** Days elapsed in the save's semester; day 0 is its first Monday, January 19 or August 17. */
   date: number
   time: TimeSlot
-  /** The moving half of every character's entry; the settled half is the record's. */
+  /**
+   * The moving half of every character's entry; the settled half is the record's, or a
+   * transfer's own.
+   */
   charInfo: Record<string, CharState>
+  /**
+   * Who transferred in this semester, in arrival order, each with her settled half; absent while
+   * nobody has.
+   */
+  transfers?: Transfer[]
+  /** The transfers picked and waiting for the next slot boundary; absent while none wait. */
+  pendingTransfers?: PendingTransfer[]
   /**
    * The player's own timetable: sparse `ClassSlot` → class code, chosen on the Class Select View
    * and revisable through VenusBot up to the add/drop deadline.
@@ -1617,6 +1865,8 @@ export interface NativeGameSave {
   inventory: OwnedItem[]
   /** When each scene event last fired this semester; absent before any has. */
   sceneEventsFired?: SceneEventsFired
+  /** Cast scenes ended since the last redrafted opening; absent before any has. */
+  scenesSinceRedraft?: number
   /** The reader's last cold this semester, as a girl's `cold` is kept; absent before any. */
   readerCold?: ColdCase
   /** Every strain the reader has caught this semester, by its id, ascending; absent before any. */
@@ -1683,6 +1933,11 @@ export interface NativeGameSave {
    */
   npcFriendships?: NpcFriendship[]
   /**
+   * Every time two of them got together, oldest first — a permanent record, so the feed says it
+   * once. Absent in a save written before the roster dated.
+   */
+  npcCouples?: NpcCouple[]
+  /**
    * The occasions he turned down an invitation to, or let one stand — nobody asks him to one
    * of these twice. Absent in a save written before occasions were asked about.
    */
@@ -1720,6 +1975,11 @@ export interface NativeGameSave {
    * morning; absent before then and when nobody qualified.
    */
   homecomingVisitor?: string
+  /**
+   * The lovers a relationship set by hand on a contact page left, and who for, waiting for the
+   * next slot's opening to write their breakup texts; absent while none wait.
+   */
+  breakupsOwed?: BreakupOwed[]
   /**
    * The feed items that belong to today alone — the stranger's post the day surfaced and
    * the random student's — stamped with the date they were rolled for.
@@ -1838,8 +2098,15 @@ export interface JobState {
   workedSlots: number[]
 }
 
-/** The reader's name when the player types nothing — the New Game modal's placeholders. */
-export const DEFAULT_PLAYER_FIRST_NAME = 'Seth'
+/**
+ * The reader's name when the player types nothing — the New Game modal's placeholders — the
+ * first name by the pronouns picked beside it.
+ */
+export const DEFAULT_PLAYER_FIRST_NAMES: Readonly<Record<ReaderPronouns, string>> = {
+  he: 'Seth',
+  she: 'Sophie',
+  they: 'Sam'
+}
 export const DEFAULT_PLAYER_LAST_NAME = 'Hawke'
 
 /**
@@ -1869,6 +2136,8 @@ export const FIRST_SLOT: { date: number; time: TimeSlot } = { date: 0, time: 0 }
  * plus that playthrough's newest save alone.
  */
 export interface PlaythroughSummary {
+  /** The late night the newest save opens on. */
+  heldNight?: { date: number; time: TimeSlot }
   playthroughId: string
   /** What Load Game calls it: the player's {@link name}, or `Playthrough N` at its {@link position}. */
   label: string
@@ -1928,6 +2197,8 @@ export interface PlaythroughSummary {
 
 /** What the load grid shows of one save, read off it without shipping the save itself. */
 export interface SaveSummary {
+  /** The late night this save opens on. */
+  heldNight?: { date: number; time: TimeSlot }
   /** In-game position of the save. */
   date: number
   time: TimeSlot
@@ -1941,6 +2212,8 @@ export interface SaveSummary {
   thumbnail?: string
   /** The save's {@link GameSave.semester}, where it is past the first. */
   semester?: string
+  /** The save's {@link GameSave.transfers}, where it carries any. */
+  transfers?: Transfer[]
 }
 
 /** One listed save: a summary of the file as read, or the error that refused it. */
@@ -1975,6 +2248,11 @@ export interface PlaythroughRecord extends ModPlaythroughFields {
   playerFirstName: string
   playerLastName: string
   /**
+   * The reader's pronouns, picked beside the name and fixed for the playthrough; absent on a
+   * record written before them, read by `readerPronounsOf` as he/him.
+   */
+  playerPronouns?: ReaderPronouns
+  /**
    * The class roster, keyed by class `code`. Generated once at New Game; only classes with at
    * least one student are kept.
    */
@@ -2004,6 +2282,11 @@ export interface PlaythroughRecord extends ModPlaythroughFields {
    * the same ending sit side by side. Absent until the first Continue.
    */
   semesters?: Record<string, SemesterRecord>
+  /**
+   * How each gender takes to the reader, as the first semester's New Game set it or Quickstart
+   * wrote it; absent on one written before the setting, read by `romanceOf`.
+   */
+  romance?: RomanceSetting
 }
 
 /**
@@ -2049,6 +2332,8 @@ export interface SemesterLog {
   replays?: GameReplays
   playerSchedule: Record<number, string>
   events: CalendarEvent[]
+  /** Who transferred in during it, in arrival order; absent where nobody did. */
+  transfers?: Transfer[]
 }
 
 /**
@@ -2078,6 +2363,7 @@ export type SemesterCarry = Pick<
   | 'bunnybotThrough'
   | 'npcRelationships'
   | 'npcFriendships'
+  | 'npcCouples'
 > & {
   tallies: ReaderTallies
   /** The continuing girls' and every graduate's entries, keyed by charId. */
@@ -2204,6 +2490,8 @@ export type EnrollmentDraft = QuickstartBundle & ModEnrollmentFields & {
   exEcho?: EchoState
   playerFirstName: string
   playerLastName: string
+  /** The reader's pronouns as New Game took them down; absent on one written before them. */
+  playerPronouns?: ReaderPronouns
   stats: PlayerStats
   /** The reader's own words about himself, as New Game took them down. */
   bio?: string
@@ -2214,6 +2502,11 @@ export type EnrollmentDraft = QuickstartBundle & ModEnrollmentFields & {
    * set her; a girl with no entry is a stranger.
    */
   starts?: Record<string, CharStart>
+  /**
+   * Keyed by charId: the player's notes on each girl new to the roster, as the Profiles screen
+   * took them down; a girl with no entry has none.
+   */
+  notes?: Record<string, string>
   /** Keyed by `pairKeyOf`: two roster girls as the Profiles screen set them; the rest are rolled. */
   pairs?: Record<string, SceneRelation>
   /** The semester's changes to its fixed occasions, as the Occasions screen kept them; absent where none. */
@@ -2227,6 +2520,11 @@ export type EnrollmentDraft = QuickstartBundle & ModEnrollmentFields & {
    * with it as its `ex`. Core never reads inside a slice; every value is plain JSON.
    */
   ex?: Record<string, ModSlice>
+  /**
+   * How each gender takes to the reader, as a first semester's New Game set it or Quickstart
+   * wrote it; absent on a later semester's and on one written before the setting.
+   */
+  romance?: RomanceSetting
 }
 
 /**
@@ -2314,8 +2612,16 @@ export interface Settings {
    * all, which is what the pictures are skipped without there.
    */
   apiKey: string
-  /** How hard the model reasons; resolved against the model at call time. Gemini's alone. */
+  /**
+   * How hard the model reasons on the Scenes row; resolved against the model at call time.
+   * Gemini's alone.
+   */
   thinkingLevel: ThinkingLevel
+  /**
+   * Gemini's level for each other row; an absent row reads as its default. Absent altogether on
+   * a file from before the rows, which the upgrade puts every row back to its default for.
+   */
+  thinkingLevels?: ThinkingRowLevels
   /**
    * The custom endpoint's API root, up to and including the version segment and without
    * `/chat/completions`. Read only under `openai`.
@@ -2329,10 +2635,15 @@ export interface Settings {
    */
   endpointSecondaryModel?: string
   /**
-   * How hard a custom endpoint's model reasons, sent as `reasoning_effort`. Absent reads as
-   * minimal. Read only under `openai`.
+   * How hard a custom endpoint's model reasons on the Scenes row, sent as `reasoning_effort`.
+   * Absent reads as the row's default. Read only under `openai`.
    */
   reasoningEffort?: ThinkingLevel
+  /**
+   * A custom endpoint's effort for each other row; an absent row reads as its default. Absent
+   * altogether on a file from before the rows, as {@link thinkingLevels} is.
+   */
+  reasoningEfforts?: ThinkingRowLevels
   /**
    * The queue a custom endpoint is asked to serve on, sent as `service_tier`. Absent is not sent.
    * Read only under `openai`.
@@ -2410,6 +2721,11 @@ export interface Settings {
   /** The weight the player's own ComfyUI draws its LoRA at, kept apart like its picks. */
   comfyExternalLoraWeight?: number
   /**
+   * The default tags either ComfyUI's prompts open with, a group absent where it is the build's
+   * own; absent altogether where every group is.
+   */
+  comfyTags?: Partial<Record<DefaultTagGroup, string[]>>
+  /**
    * Whether a newer build the launch check finds is offered before the first screen; the main
    * menu's notice offers it either way. Optional on disk, absent meaning it is.
    */
@@ -2429,6 +2745,17 @@ export interface Settings {
    * absent meaning it does.
    */
   warnEndingEdit?: boolean
+  /**
+   * Whether the reader's cropped picture stands beside the box on a scene's narrated lines.
+   * Optional on disk, absent meaning it does not.
+   */
+  showProfilePictureInScenes?: boolean
+  /**
+   * Whether saving a crop asks about {@link showProfilePictureInScenes} while it is off. Its box
+   * turns it off, and nothing in the app turns it back on: only a hand edit does. Optional on
+   * disk, absent meaning it asks.
+   */
+  askProfilePictureInScenes?: boolean
   /**
    * Whether a fresh New Game opens on the New Game setup welcome. Its box turns it off, and
    * nothing in the app turns it back on: only a hand edit does. Optional on disk, absent meaning
@@ -2455,6 +2782,11 @@ export interface Settings {
    * rules leave the schema entirely.
    */
   lessNsfwText: boolean
+  /**
+   * Withhold a girl's stock eight CGs, which draw the reader male, from a reader whose pronouns
+   * are not he/him. Optional on disk, absent meaning they are withheld.
+   */
+  matchCgBiology?: boolean
   /**
    * Whether the player has been asked the content questions above. It is the first run's last
    * step, so it doubles as the mark that the run finished.
@@ -2498,6 +2830,8 @@ export interface Settings {
   memoryBudgets?: MemoryBudgets
   /** How many of her told secrets every prompt carrying her memories carries; absent is the default. */
   secretBudget?: number
+  /** The most friends the graduation picture draws, the closest ones; absent is the most it can. */
+  endingPictureMax?: number
   /**
    * The persona cast scene calls are written under in place of the shipped one, sent verbatim
    * whatever `lessNsfwText` says. Absent is the shipped persona.
@@ -2509,6 +2843,8 @@ export interface Settings {
    * and read before the window opens. Absent is none.
    */
   devModFolders?: string[]
+  /** Custom mod source addresses. Written by main; absent is no custom sources. */
+  modSources?: string[]
   /**
    * Whether an installed mod from a source the org has not reviewed may run its main-process
    * code. Hand-edited until the Mods screen offers it; absent is off, and such a mod is then
@@ -2564,6 +2900,8 @@ export type SettingsPatch = Omit<
   | 'comfyGpu'
   | 'updateAsVersion'
   | 'updateFeed'
+  | 'modSources'
+  | 'allowUnreviewedMain'
 > & {
   apiKey?: string
   endpointApiKey?: string
@@ -2656,8 +2994,12 @@ export interface SceneResponse {
 export interface LedgerResponse {
   /** Untrusted optional extraction, validated against scene evidence at the boundary. */
   exStoryFacts?: unknown
-  /** Both cast-scoped arrays are absent for a solo scene, whose schema omits them. */
-  memories?: Array<{ charKey: string; type: MemoryType; desc: string }>
+  /**
+   * Both cast-scoped arrays are absent for a solo scene, whose schema omits them. Each row's
+   * `youDesc` is its `desc` spoken to the reader as "you", for the scene's status lines alone;
+   * an older save's banked reply has none.
+   */
+  memories?: Array<{ charKey: string; type: MemoryType; desc: string; youDesc?: string }>
   events?: Array<{ charKey: string; event: RelationshipEvent }>
   /**
    * Every kiss and every night the hour held, one row per kind per set of girls; absent for a
@@ -2668,7 +3010,7 @@ export interface LedgerResponse {
    * What this slot's texting left each girl with — one per character, at most. The texting
    * ledger's field, scoped to whoever actually texted this slot.
    */
-  textMemories?: Array<{ charKey: string; type: MemoryType; desc: string }>
+  textMemories?: Array<{ charKey: string; type: MemoryType; desc: string; youDesc?: string }>
   /**
    * The plans the slot settled on — the scene's from the scene ledger, the texts'
    * from the texting ledger, deduped by the merge.
@@ -2704,16 +3046,15 @@ export interface LedgerResponse {
 }
 
 /**
- * The slot-opening narration. Narration only: it carries no
- * speaker, emotion, action or bg, so nothing in it can touch the stage.
+ * The default slot opening asks for text alone; a mod may ask for dialogue in its lines.
  */
 export interface SlotIntroResponse {
-  lines: Array<{ text: string }>
+  lines: Array<string | { text: string; speaker?: string; emotion?: string }>
   /**
    * One text-message invitation per character the slot rolled in: `char` is her
    * charKey, `text` the message and `description` the plan a yes starts the scene from.
    */
-  hangouts?: Array<{ char: string; text: string; description: string }>
+  hangouts?: Array<{ char: string; text: string; description: string; [field: string]: unknown }>
   /**
    * The messages each girl the reader left for somebody else sends to end it: `char` is her
    * charKey, `texts` the run of messages in the order she sends them.
@@ -2734,6 +3075,8 @@ export interface SlotIntroResponse {
    * `texts` the run of messages in the order she sends them.
    */
   reachOuts?: Array<{ char: string; texts: string[]; [field: string]: unknown }>
+  /** Replies to the earlier texts a contact saw in person. */
+  owedReplies?: Array<{ char: string; texts: string[]; [field: string]: unknown }>
   /**
    * The messages the graduate back for Homecoming sends to tell the reader she is in town:
    * `char` is her charKey, `texts` the run of messages in the order she sends them.
@@ -2755,6 +3098,8 @@ export interface PoseEntry {
   tags: string[]
   /** Plain-language gist of the pose, so the LLM's pick is informed. */
   description: string
+  /** Written only on a male character's pose; an entry without it is a female character's. */
+  gender?: 'male'
 }
 
 /** Pose manifest  — `/assets/pose.json`. */

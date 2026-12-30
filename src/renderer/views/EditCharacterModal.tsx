@@ -28,6 +28,7 @@ import {
 } from '@shared/audio'
 import {
   customCgLabelOf,
+  customCgLoraOf,
   customCgSfxOf,
   customCgVoiceOf,
   DEFAULT_CG_SFX,
@@ -37,10 +38,12 @@ import {
 } from '@shared/customCgs'
 import {
   characterLoraOf,
-  characterLoraToStore,
   DEFAULT_LORA_WEIGHT,
+  loraOf,
+  loraToStore,
   loraWeightText,
-  parseLoraWeight
+  parseLoraWeight,
+  type DrawnLora
 } from '@shared/comfyModels'
 import { EMOTIONS } from '@shared/emotions'
 import {
@@ -50,6 +53,9 @@ import {
   spriteDraft,
   type PromptEdit
 } from '@shared/imagePrompt'
+import { poseKeysFor } from '@shared/assetRules'
+import { defaultTagsOf, type DefaultTags } from '@shared/defaultTags'
+import { genderOf, pronounsOf } from '@shared/gender'
 import {
   CUSTOM_OUTFIT_INSTRUCTIONS_MAX,
   CUSTOM_OUTFIT_NAME_MAX,
@@ -62,13 +68,15 @@ import {
   outfitLabelOf
 } from '@shared/outfits'
 import { isStatKey, type StatKey } from '@shared/playerStats'
+import { attractionOf, isDefaultAttraction } from '@shared/relationship'
 import {
   afterOf,
   customCgSlotAt,
   customCgSlotNumber,
   customCgSlotOf,
   isCustomCgSlot,
-  STOCK_POSITIONS
+  STOCK_POSITIONS,
+  stockCgsFor
 } from '@shared/positions'
 import { ROOM_PROMPT_LEAD, ROOM_VARIANTS } from '@shared/room'
 import { withRegenTags, type PromptGroup } from '@shared/regenTags'
@@ -80,6 +88,7 @@ import { editedCharacterTraits, selectedTraitHints } from '@shared/traits'
 import type { CharacterTrait } from '@shared/traits'
 import { fullNameOf } from '@shared/types'
 import type {
+  Attraction,
   Character,
   CharacterBehavior,
   CustomCgSlot,
@@ -87,10 +96,9 @@ import type {
   Emotion,
   OutfitSet,
   RegenTarget,
-  SetTarget,
-  WardrobeLayer
+  SetTarget
 } from '@shared/types'
-import { poseKeysOf, useAssetStore } from '../stores/assetStore'
+import { useAssetStore } from '../stores/assetStore'
 import { useAudioStore } from '../stores/audioStore'
 import {
   cgTargetFor,
@@ -102,6 +110,7 @@ import {
   liveExpressionTasks,
   liveTaskFor,
   profileUrl,
+  readyCustomCgs,
   roomUrl,
   seedPrefillFor,
   stagedOf,
@@ -115,15 +124,17 @@ import { renameMentions } from '../stores/renameMentions'
 import { noNsfwImagesOf, useSettingsStore } from '../stores/settingsStore'
 import { comfyAvailable, useSetupStore } from '../stores/setupStore'
 import {
-  APPEARANCE_COLOR_HINT,
-  BEHAVIOR_FIELDS,
-  CG_INSTRUCTIONS_HINT,
+  appearanceColorHint,
+  behaviorFields,
+  cgInstructionsHint,
   CG_NAME_HINT,
+  GENERATION_TYPE_LABELS,
   GIFT_CATEGORY_OPTIONS,
   listText,
   loraMissingCopy,
   outfitInstructionsHint,
   OUTFIT_NAME_HINT,
+  positionLoraMissingCopy,
   PREFERRED_STAT_OPTIONS,
   sheetPlaceholders,
   TAG_FIELDS,
@@ -141,11 +152,14 @@ import { ProfilePictureModal } from './ProfilePictureModal'
 import {
   RegenerateModal,
   type CgSounds,
+  type LoraAnswer,
   type PastedSet,
   type SeedPrefill
 } from './RegenerateModal'
 import { SetHeightModal } from './SetHeightModal'
+import { EraseArtifactsModal } from './EraseArtifactsModal'
 import { FingerFixModal } from './FingerFixModal'
+import { RepaintModal } from './RepaintModal'
 import { committedWeightText, useCharacterLora, weightTextAfterPick } from './useCharacterLora'
 import { TransparencyFixModal } from './TransparencyFixModal'
 import {
@@ -204,6 +218,8 @@ interface RegenerateRequest {
   edit: PromptEdit
   /** The groups the render would send unedited, which Reset puts back. */
   defaults: PromptEdit
+  /** The default tags both were drawn under, kept beside what the render sends. */
+  tags: DefaultTags
   seed: SeedPrefill
   /** Asks for a name too, where the set is being made rather than replaced. */
   name?: { value: string; placeholder: string; maxLength: number; hint: string }
@@ -211,6 +227,8 @@ interface RegenerateRequest {
   instructions?: { value: string; maxLength: number; hint: (name: string) => string }
   /** And for the loops a CG plays, on the same terms. */
   sounds?: CgSounds
+  /** And for the position LoRA a custom CG draws, opening on this one, wherever it renders one. */
+  lora?: { value: DrawnLora | null }
   /** A group the render cannot be sent without. */
   requireGroup?: PromptGroup
   /** Fills the form from the last set of its kind copied, where the set is being made. */
@@ -222,7 +240,9 @@ interface RegenerateRequest {
 }
 
 /** What a caller builds a request from: the draft in place of the two tag states derived from it. */
-type RegenerateOpening = Omit<RegenerateRequest, 'defaults' | 'edit'> & { draft: PromptEdit }
+type RegenerateOpening = Omit<RegenerateRequest, 'defaults' | 'edit' | 'tags'> & {
+  draft: PromptEdit
+}
 
 /** True for a whole-set target: the single-image forms name what they are in front of the key. */
 function isSetTarget(target: RenderTarget): target is SetTarget {
@@ -250,6 +270,8 @@ interface Form {
   datingPreference: string
   kinks: string
   isVirgin: boolean
+  /** Who she is attracted to, never nobody: the box left ticked alone cannot be cleared. */
+  attractedTo: Attraction
   /** Likes and dislikes are edited one per line, so they are text until Save. */
   likes: string
   dislikes: string
@@ -284,6 +306,7 @@ function formOf(character: Character): Form {
     datingPreference: character.datingPreference,
     kinks: character.kinks,
     isVirgin: character.isVirgin,
+    attractedTo: attractionOf(character),
     likes: listText(character.likes),
     dislikes: listText(character.dislikes),
     behavior: character.behavior,
@@ -341,10 +364,11 @@ export function EditCharacterModal({
   const [deletingCg, setDeletingCg] = useState<CustomCgSlot | null>(null)
   // Which player-authored CG pair's instructions and loops are being written.
   const [editingCg, setEditingCg] = useState<CustomCgSlot | null>(null)
+  // Which wardrobe repair is open, over which set.
   const [fixing, setFixing] = useState<{
     set: OutfitSet | null
     title: string
-    kind: WardrobeLayer
+    kind: 'fix' | 'hands' | 'erase' | 'repaint'
   } | null>(null)
   const [framing, setFraming] = useState(false)
   // Whether the portrait is being pointed at, which is what raises the mark over it.
@@ -369,6 +393,10 @@ export function EditCharacterModal({
   const [resetting, setResetting] = useState(false)
   // A render whose LoRA ComfyUI does not list, waiting on the player's answer.
   const [loraMissing, setLoraMissing] = useState<{ file: string; run: () => void } | null>(null)
+  // And a custom CG fill whose position LoRA it does not list, on the same terms.
+  const [cgLoraMissing, setCgLoraMissing] = useState<{ file: string; run: () => void } | null>(
+    null
+  )
 
   const setField =
     <K extends keyof Form>(key: K) =>
@@ -378,8 +406,17 @@ export function EditCharacterModal({
   const setBehaviorField = (key: keyof CharacterBehavior) => (value: string) =>
     setForm((prev) => ({ ...prev, behavior: { ...prev.behavior, [key]: value } }))
 
-  // What each prose field shows while it is empty, told about her by name.
-  const placeholders = sheetPlaceholders(form.firstName.trim() || 'She')
+  // Set when the character is made and never edited, so the record's own is the form's.
+  const gender = genderOf(character)
+  // Whether the stock eight CGs are hers: a male character has his own pairs alone.
+  const stockCgs = stockCgsFor(character)
+
+  // What each prose field shows while it is empty, told about the character by name.
+  const placeholders = sheetPlaceholders(
+    form.firstName.trim() || pronounsOf(character).They,
+    gender
+  )
+  const behaviors = behaviorFields(gender)
 
   // The voice the last preview played, seeded with the one she has: a release that left the
   // slider where it was — tabbing onto it, closing the modal off it — plays nothing.
@@ -390,9 +427,11 @@ export function EditCharacterModal({
     const pitch = clampVoicePitch(value)
     if (previewedVoice.current === pitch) return
     previewedVoice.current = pitch
-    // A muted NSFW slider skips the breath rather than leaving a silent gap before the blips.
-    const breath = volumesOf(useSettingsStore.getState().settings?.volumes).nsfw > 0
-    useAudioStore.getState().previewVoice(pitch, breath)
+    // A muted NSFW slider skips the breath rather than leaving a silent gap before the blips,
+    // and a male character, whose CGs play none, has no breath to preview.
+    const breath =
+      gender === 'female' && volumesOf(useSettingsStore.getState().settings?.volumes).nsfw > 0
+    useAudioStore.getState().previewVoice(pitch, gender, breath)
   }
 
   const poses = useAssetStore((s) => s.poses)
@@ -455,12 +494,14 @@ export function EditCharacterModal({
   const advancedShut = comfyMissing && !webBuild
   const keyNote = picturesReady ? null : customWriter ? 'Requires Image API key' : 'Requires API key'
 
-  // Her own pose first, if this install's manifest carries no skeleton for it — otherwise the
-  // select would show blank for a record saved somewhere that had one.
-  const poseKeys = poseKeysOf(poses)
+  // The poses of her gender, and her own first where it is not one of them — otherwise the
+  // select would show blank for a record saved somewhere that had it. Each reads without the
+  // male poses' `male_` prefix, the value keeping it.
+  const poseKeys = poseKeysFor(poses, gender)
+  const poseOption = (key: string) => ({ value: key, label: key.replace(/^male_/, '') })
   const poseOptions = [
-    ...(form.pose && !poseKeys.includes(form.pose) ? [{ value: form.pose, label: form.pose }] : []),
-    ...poseKeys.map((key) => ({ value: key, label: key }))
+    ...(form.pose && !poseKeys.includes(form.pose) ? [poseOption(form.pose)] : []),
+    ...poseKeys.map(poseOption)
   ]
 
   const defaultsPresent = doneCountOf(expressions, charId) === EMOTIONS.length
@@ -511,9 +552,9 @@ export function EditCharacterModal({
     return !neutral
   }
 
-  /* The hand repair is the transparency repair plus a render, so it owes the render's gate
-     as well as the repair's: the fix itself is a ComfyUI job. */
-  const fingersBlocked = (target: SetTarget, set: OutfitSet | null): boolean =>
+  /* The hand repair and Repaint are the transparency repair's gate plus a render, so they owe
+     the render's gate as well as the repair's: each is a ComfyUI job. */
+  const renderRepairBlocked = (target: SetTarget, set: OutfitSet | null): boolean =>
     comfyMissing || fixBlocked(target, set)
 
   // The portrait is a slice of the default neutral, so it is gated on the same things the
@@ -558,13 +599,23 @@ export function EditCharacterModal({
     if (next.negativeTags?.length === 0) delete next.negativeTags
     // Likewise absent and centre, so a voice nobody moved is left out too.
     if (next.voicePitch === 0) delete next.voicePitch
+    // Her sexuality as the record holds it where the form left it alone, and an absent field
+    // for the other gender alone, which is what one reads as.
+    const attraction = attractionOf(character)
+    if (
+      form.attractedTo.female !== attraction.female ||
+      form.attractedTo.male !== attraction.male
+    ) {
+      if (isDefaultAttraction(character, form.attractedTo)) delete next.attractedTo
+      else next.attractedTo = form.attractedTo
+    }
     // Her LoRA as the record holds it where the form left it alone, so a hand-written one never
     // reads as an edit; text that is not a weight keeps the one she has.
     const held = characterLoraOf(character)
     const weight = parseLoraWeight(form.loraWeight) ?? held?.weight ?? DEFAULT_LORA_WEIGHT
     if (form.loraName === '') delete next.lora
     else if (held?.name !== form.loraName || held.weight !== weight) {
-      next.lora = characterLoraToStore(form.loraName, weight)
+      next.lora = loraToStore(form.loraName, weight)
     }
     return next
   }
@@ -666,6 +717,7 @@ export function EditCharacterModal({
       setConfirmSet(null)
       setPending(null)
       setLoraMissing(null)
+      setCgLoraMissing(null)
     })
   }
 
@@ -735,7 +787,11 @@ export function EditCharacterModal({
    * built from the character as the store holds her now.
    */
   const openRegenerate = (
-    build: (character: Character, poseTags: readonly string[]) => RegenerateOpening,
+    build: (
+      character: Character,
+      poseTags: readonly string[],
+      tags: DefaultTags
+    ) => RegenerateOpening,
     withoutLora = false
   ): void => {
     // Read fresh out of the store, never off `character`: the dirty gate may have just saved,
@@ -743,8 +799,9 @@ export function EditCharacterModal({
     const current = useCharacterStore.getState().characters[charId]
     if (!current) return
     const poseTags = useAssetStore.getState().poses[current.pose]?.tags ?? []
-    const { draft, ...request } = build(current, poseTags)
-    const kept = withRegenTags(draft, current.regenTags?.[request.target])
+    const tags = defaultTagsOf(useSettingsStore.getState().settings)
+    const { draft, ...request } = build(current, poseTags, tags)
+    const kept = withRegenTags(draft, current.regenTags?.[request.target], tags, genderOf(current))
     // A custom slot's Outfit group, and a custom CG pair's Position group for either of its
     // images, are her record, whatever the button last sent.
     const edit =
@@ -753,7 +810,7 @@ export function EditCharacterModal({
         : customCgOfTarget(request.target) && kept.kind === 'cg' && draft.kind === 'cg'
           ? { ...kept, position: draft.position }
           : kept
-    setRegen({ ...request, defaults: draft, edit, withoutLora })
+    setRegen({ ...request, defaults: draft, edit, tags, withoutLora })
   }
 
   /**
@@ -770,6 +827,24 @@ export function EditCharacterModal({
     }
     void loras.isListed(lora.name).then((listed) => {
       if (listed === false) setLoraMissing({ file: lora.name, run: () => run(true) })
+      else run(false)
+    })
+  }
+
+  /**
+   * Runs a custom CG pair's fill past the check on its position LoRA, as {@link guardLora} runs
+   * a render past hers: behind the confirm where ComfyUI does not list it, whose answer runs it
+   * without.
+   */
+  const guardCgLora = (slot: CustomCgSlot, run: (withoutCgLora: boolean) => void): void => {
+    const current = useCharacterStore.getState().characters[charId]
+    const lora = current ? customCgLoraOf(current, slot) : null
+    if (!lora) {
+      run(false)
+      return
+    }
+    void loras.isListed(lora.name).then((listed) => {
+      if (listed === false) setCgLoraMissing({ file: lora.name, run: () => run(true) })
       else run(false)
     })
   }
@@ -796,7 +871,8 @@ export function EditCharacterModal({
       sounds: {
         voice: isCgVoice(clip.voice) ? clip.voice : DEFAULT_CG_VOICE,
         sfx: isCgSfx(clip.sfx) ? clip.sfx : DEFAULT_CG_SFX
-      }
+      },
+      lora: loraOf(clip.lora)
     }
   }
 
@@ -811,17 +887,25 @@ export function EditCharacterModal({
     // A fill replaces nothing, and the room's prompt is prose rather than booru tags, so
     // neither has a set of groups for the modal to open on.
     if (!fresh && (mode === 'fill' || target === 'room')) {
-      cancelSingles(target)
-      void generateSet(charId, target, mode, undefined, withoutLora)
+      const fill = (withoutCgLora: boolean): void => {
+        cancelSingles(target)
+        void generateSet(charId, target, mode, undefined, {
+          withoutLora,
+          ...(withoutCgLora ? { cgLora: null } : {})
+        })
+      }
+      // A pair's fill draws the position LoRA its record holds, so that is asked about here.
+      if (isCustomCgSlot(target) && mode === 'fill') guardCgLora(target, fill)
+      else fill(false)
       return
     }
     if (isCustomOutfitSlot(target)) {
       const slot = target
       openRegenerate(
-        (current, poseTags) => ({
+        (current, poseTags, tags) => ({
           target: slot,
           title: fresh ? 'Generate custom outfit' : `Regenerate ${outfitLabelOf(current, slot)}`,
-          draft: spriteDraft(current, poseTags, slot),
+          draft: spriteDraft(current, poseTags, slot, tags),
           seed: seedPrefillFor(current, slot),
           // A wardrobe with no clothes in it is the one render the tags are the whole point of.
           requireGroup: 'outfit',
@@ -851,11 +935,12 @@ export function EditCharacterModal({
     if (isCustomCgSlot(target)) {
       const slot = target
       openRegenerate(
-        (current) => ({
+        (current, _poseTags, tags) => ({
           target: slot,
           title: fresh ? 'Generate custom CG' : `Regenerate ${customCgLabelOf(current, slot)}`,
-          draft: cgDraft(current, slot),
+          draft: cgDraft(current, slot, tags),
           seed: seedPrefillFor(current, slot),
+          lora: { value: customCgLoraOf(current, slot) },
           // A CG with no position in it is the one render the tags are the whole point of.
           requireGroup: 'position',
           ...(fresh
@@ -869,10 +954,13 @@ export function EditCharacterModal({
                 instructions: {
                   value: customOutfitInstructions(current.customCgs?.[slot]?.instructions),
                   maxLength: CUSTOM_OUTFIT_INSTRUCTIONS_MAX,
-                  hint: () => CG_INSTRUCTIONS_HINT
+                  hint: () => cgInstructionsHint(genderOf(current))
                 },
+                // A male character's pair plays no breath, so its form asks for none.
                 sounds: {
-                  voice: customCgVoiceOf(current, slot),
+                  ...(genderOf(current) === 'female'
+                    ? { voice: customCgVoiceOf(current, slot) }
+                    : {}),
                   sfx: customCgSfxOf(current, slot)
                 },
                 paste: { label: 'Paste CG', group: 'position', from: pastedCg() },
@@ -886,10 +974,10 @@ export function EditCharacterModal({
     }
     if (target === 'cgs') {
       openRegenerate(
-        (current) => ({
+        (current, _poseTags, tags) => ({
           target: 'cgs',
           title: 'Regenerate NSFW CG',
-          draft: cgSetDraft(current),
+          draft: cgSetDraft(current, tags),
           seed: seedPrefillFor(current, 'cgs')
         }),
         withoutLora
@@ -900,10 +988,10 @@ export function EditCharacterModal({
     if (!wardrobe) return
     const spriteTarget = target
     openRegenerate(
-      (current, poseTags) => ({
+      (current, poseTags, tags) => ({
         target: spriteTarget,
         title: `Regenerate ${wardrobe.title}`,
-        draft: spriteDraft(current, poseTags, wardrobe.set),
+        draft: spriteDraft(current, poseTags, wardrobe.set, tags),
         seed: seedPrefillFor(current, spriteTarget)
       }),
       withoutLora
@@ -926,7 +1014,11 @@ export function EditCharacterModal({
   /** A single re-roll's tag modal behind the same two gates. */
   const requestSingle = (
     target: RenderTarget,
-    build: (character: Character, poseTags: readonly string[]) => RegenerateOpening
+    build: (
+      character: Character,
+      poseTags: readonly string[],
+      tags: DefaultTags
+    ) => RegenerateOpening
   ): void =>
     guardDirty('regenerate', () =>
       guardLora(target, (withoutLora) => openRegenerate(build, withoutLora))
@@ -955,9 +1047,10 @@ export function EditCharacterModal({
 
   /**
    * Sends one render the tag modal answered. A player-authored wardrobe's Outfit group, or a CG
-   * pair's Position group, is written onto her record first, so a later fill draws from what
-   * it holds; a write that does not land queues nothing. What the modal answered is kept as
-   * that button's tags either way.
+   * pair's Position group and position LoRA, is written onto her record first, so a later fill
+   * draws from what it holds; a write that does not land queues nothing. What the modal
+   * answered is kept as that button's tags either way. One image of a pair re-rolled alone
+   * draws the LoRA its form left for that render, and writes none.
    */
   const sendRender = async (
     request: RegenerateRequest,
@@ -965,7 +1058,8 @@ export function EditCharacterModal({
     seed: number | null,
     name?: string,
     instructions?: string,
-    sounds?: CgSounds
+    sounds?: CgSounds,
+    lora?: LoraAnswer
   ): Promise<void> => {
     const target = request.target
     if (isCustomOutfitSlot(target) && edit.kind === 'sprite') {
@@ -974,19 +1068,30 @@ export function EditCharacterModal({
       if (!ok) return
     }
     if (isCustomCgSlot(target) && edit.kind === 'cg') {
-      // The same, the loops included.
+      // The same, the loops and the LoRA included.
       const ok = await writeCustomCg(charId, target, {
         tags: edit.position,
         name,
         instructions,
-        ...(sounds ?? {})
+        ...(sounds ?? {}),
+        ...(lora ? { lora: lora.pick } : {})
       })
       if (!ok) return
     }
     // Kept whether or not it lands: a failed write is reported, and the render goes out regardless.
-    void writeRegenTags(charId, target, edit)
+    void writeRegenTags(charId, target, edit, request.tags)
     if (isSetTarget(target)) cancelSingles(target)
-    await generateSet(charId, target, 'regenerate', { prompt: edit, seed }, request.withoutLora)
+    // The LoRA the form left, or none where the player answered to render without it.
+    await generateSet(
+      charId,
+      target,
+      'regenerate',
+      { prompt: edit, seed },
+      {
+        withoutLora: request.withoutLora,
+        ...(lora ? { cgLora: lora.drawn ? lora.pick : null } : {})
+      }
+    )
   }
 
   /** Everything one wardrobe column is handed, stock or player-authored. */
@@ -1022,8 +1127,10 @@ export function EditCharacterModal({
             onFixTransparency: () => setFixing({ set, title, kind: 'fix' }),
             fixDisabled: fixBlocked(target, set),
             onFixFingers: () => setFixing({ set, title, kind: 'hands' }),
-            fingersDisabled: fingersBlocked(target, set),
-            fingersNote: comfyNote
+            renderDisabled: renderRepairBlocked(target, set),
+            renderNote: comfyNote,
+            onEraseArtifacts: () => setFixing({ set, title, kind: 'erase' }),
+            onRepaint: () => setFixing({ set, title, kind: 'repaint' })
           }
 
     /* What only a player-authored wardrobe offers: the plus that writes an empty slot, and —
@@ -1160,19 +1267,33 @@ export function EditCharacterModal({
                 control={control('room', roomOnDisk, ROOM_VARIANTS.length)}
                 onShow={() => setRoomGallery(true)}
               />
-              <LandscapeTile
-                title="NSFW CG"
-                what="the CGs"
-                shownDone={shownDone('cgs', cgsOnDisk)}
-                total={STOCK_POSITIONS.length}
-                control={
-                  cgsWithheld ? undefined : control('cgs', cgsOnDisk, STOCK_POSITIONS.length)
-                }
-                onShow={() => setGallery(true)}
-                showLocked={noNsfwImages}
-                showLockedReason="Hidden by SFW setting"
-                hug
-              />
+              {/* A male character has no stock CGs, so his tile counts his whole pairs, offers
+                  no render of its own and opens his pairs straight away. */}
+              {stockCgs ? (
+                <LandscapeTile
+                  title="NSFW CG"
+                  what="the CGs"
+                  shownDone={shownDone('cgs', cgsOnDisk)}
+                  total={STOCK_POSITIONS.length}
+                  control={
+                    cgsWithheld ? undefined : control('cgs', cgsOnDisk, STOCK_POSITIONS.length)
+                  }
+                  onShow={() => setGallery(true)}
+                  showLocked={noNsfwImages}
+                  showLockedReason="Hidden by SFW setting"
+                  hug
+                />
+              ) : (
+                <LandscapeTile
+                  title="NSFW CG"
+                  what="the CGs"
+                  shownDone={readyCustomCgs(cgs).length}
+                  onShow={() => setCustomCgs(true)}
+                  showLocked={noNsfwImages}
+                  showLockedReason="Hidden by SFW setting"
+                  auto
+                />
+              )}
             </div>
           </div>
 
@@ -1452,13 +1573,35 @@ export function EditCharacterModal({
                     autoGrow
                   />
 
-                  {/* Whether she was a virgin before the reader; a save never writes this back. */}
-                  <CheckField
-                    id="edit-is-virgin"
-                    label="Virgin"
-                    checked={form.isVirgin}
-                    onChange={setField('isVirgin')}
-                  />
+                  <div className="vu-edit-attraction">
+                    {/* Whether she was a virgin before the reader; a save never writes it back. */}
+                    <CheckField
+                      id="edit-is-virgin"
+                      label="Virgin"
+                      checked={form.isVirgin}
+                      onChange={setField('isVirgin')}
+                    />
+                    {/* Never nobody: whichever box is ticked alone is held. */}
+                    <CheckField
+                      id="edit-attracted-male"
+                      label="Attracted to men"
+                      checked={form.attractedTo.male}
+                      disabled={form.attractedTo.male && !form.attractedTo.female}
+                      onChange={(male) => setField('attractedTo')({ ...form.attractedTo, male })}
+                    />
+                    <CheckField
+                      id="edit-attracted-female"
+                      label="Attracted to women"
+                      checked={form.attractedTo.female}
+                      disabled={form.attractedTo.female && !form.attractedTo.male}
+                      onChange={(female) =>
+                        setField('attractedTo')({ ...form.attractedTo, female })
+                      }
+                    />
+                    <p className="vu-field-hint">
+                      Changes to sexuality will only take effect in a new playthrough.
+                    </p>
+                  </div>
 
                   <TextField
                     id="edit-likes"
@@ -1481,7 +1624,7 @@ export function EditCharacterModal({
                     autoGrow
                   />
 
-                  {BEHAVIOR_FIELDS.map(({ key, label, around }) => (
+                  {behaviors.map(({ key, label, around }) => (
                     <TextField
                       key={key}
                       id={`edit-${key}`}
@@ -1567,6 +1710,12 @@ export function EditCharacterModal({
                     Generation settings <span className="vu-disc-note">(Advanced)</span>
                   </motion.summary>
                   <div className="vu-disc-body">
+                    {/* What she was generated as, chosen when she was made: read, never edited. */}
+                    <div className="vu-field">
+                      <span className="vu-field-label">Generation type</span>
+                      <p className="vu-view-prose">{GENERATION_TYPE_LABELS[gender]}</p>
+                    </div>
+
                     {!webBuild && (
                       <>
                         {/* The pose every render of her stands in, the description under it
@@ -1615,7 +1764,7 @@ export function EditCharacterModal({
                             key={key}
                             id={id}
                             label={label}
-                            hint={key === 'baseAppearance' ? APPEARANCE_COLOR_HINT : undefined}
+                            hint={key === 'baseAppearance' ? appearanceColorHint(gender) : undefined}
                             values={form[key]}
                             onChange={setField(key)}
                             placeholder="Enter or comma to add a tag"
@@ -1734,10 +1883,10 @@ export function EditCharacterModal({
             regenEnabled={!setBlocked('cgs') && !sfwWithholds('cgs', noNsfwImages)}
             // A single CG re-roll goes through the dirty gate as a set does.
             onRegenerate={(position) =>
-              requestSingle(cgTargetFor(position), (current) => ({
+              requestSingle(cgTargetFor(position), (current, _poseTags, tags) => ({
                 target: cgTargetFor(position),
                 title: 'Regenerate CG',
-                draft: cgDraft(current, position),
+                draft: cgDraft(current, position, tags),
                 seed: seedPrefillFor(current, cgTargetFor(position))
               }))
             }
@@ -1776,11 +1925,12 @@ export function EditCharacterModal({
             onFill={(slot) => requestSet('generate', slot, 'fill')}
             onRegeneratePair={(slot) => requestSet('regenerate', slot, 'regenerate')}
             onRegenerateAfter={(slot) =>
-              requestSingle(cgTargetFor(afterOf(slot)), (current) => ({
+              requestSingle(cgTargetFor(afterOf(slot)), (current, _poseTags, tags) => ({
                 target: cgTargetFor(afterOf(slot)),
                 title: 'Regenerate CG',
-                draft: cgDraft(current, afterOf(slot)),
-                seed: seedPrefillFor(current, cgTargetFor(afterOf(slot)))
+                draft: cgDraft(current, afterOf(slot), tags),
+                seed: seedPrefillFor(current, cgTargetFor(afterOf(slot))),
+                lora: { value: customCgLoraOf(current, slot) }
               }))
             }
             onEdit={setEditingCg}
@@ -1811,6 +1961,26 @@ export function EditCharacterModal({
         {fixing?.kind === 'hands' && (
           <FingerFixModal
             key="fix-fingers"
+            charId={charId}
+            set={fixing.set}
+            title={fixing.title}
+            theme={theme}
+            onClose={() => setFixing(null)}
+          />
+        )}
+        {fixing?.kind === 'erase' && (
+          <EraseArtifactsModal
+            key="erase-artifacts"
+            charId={charId}
+            set={fixing.set}
+            title={fixing.title}
+            theme={theme}
+            onClose={() => setFixing(null)}
+          />
+        )}
+        {fixing?.kind === 'repaint' && (
+          <RepaintModal
+            key="repaint"
             charId={charId}
             set={fixing.set}
             title={fixing.title}
@@ -1936,6 +2106,21 @@ export function EditCharacterModal({
           />
         )}
 
+        {cgLoraMissing !== null && (
+          <ConfirmModal
+            key="cg-lora-missing"
+            id="cg-lora-missing"
+            theme={theme}
+            {...positionLoraMissingCopy(cgLoraMissing.file)}
+            onConfirm={() => {
+              const answered = cgLoraMissing
+              setCgLoraMissing(null)
+              answered.run()
+            }}
+            onCancel={() => setCgLoraMissing(null)}
+          />
+        )}
+
         {confirmSet !== null && (
           <ConfirmModal
             key="confirm-set"
@@ -1965,14 +2150,15 @@ export function EditCharacterModal({
             name={regen.name}
             instructions={regen.instructions}
             sounds={regen.sounds}
+            lora={regen.lora}
             requireGroup={regen.requireGroup}
             paste={regen.paste}
             submitLabel={regen.submitLabel}
-            onConfirm={(edit, seed, name, instructions, sounds) => {
+            onConfirm={(edit, seed, name, instructions, sounds, lora) => {
               const request = regen
               setRegen(null)
               if (request === null) return
-              void sendRender(request, edit, seed, name, instructions, sounds)
+              void sendRender(request, edit, seed, name, instructions, sounds, lora)
             }}
             onCancel={() => setRegen(null)}
           />

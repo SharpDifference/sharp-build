@@ -1,17 +1,11 @@
-import type { ModDef, registerImagePromptDraft } from '@vx/modkit/shared'
-import { bodyAppearance, bodyNegative, gateBody, withBodyTags } from '../characterBody'
-import { PHOTO_FEATURE_MOD, photoSwitches } from '../photoSwitches'
+import { PHOTO_FEATURE_ID, PHOTO_FEATURE_MOD } from '../photoDefinition'
+import type { ModDef } from '@vx/modkit/shared'
 
-const mod: ModDef = { ...PHOTO_FEATURE_MOD, id: 'photo-feature', version: '1.7.1' }
-export default mod
-
-/** Registers her body details for sprite, CG and editor prompts after the catalogue loads. */
-export function registerPhotoDraft(register: typeof registerImagePromptDraft): void {
-  register(mod.id, {
-    draft: (parts, { character, kind }) => {
-      const her = gateBody({ ...character, baseAppearance: parts.appearance }, photoSwitches().body)
-      return { appearance: bodyAppearance(her, kind), negative: [...parts.negative, ...bodyNegative(her)] }
-    },
-    regen: (kept, draft, on) => withBodyTags(kept, draft, on && photoSwitches().body)
-  })
+const mod: ModDef = {
+  ...PHOTO_FEATURE_MOD,
+  id: PHOTO_FEATURE_ID,
+  version: '1.11.0', game: '>=0.9.2 <=0.9.4',
+  // A built-in mod only acts on `invoke`; an installed release's manifest lists everything.
+  hooks: ['invoke', 'main:comfyModelFiles', 'readerPictureAction']
 }
+export default mod

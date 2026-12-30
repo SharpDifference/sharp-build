@@ -1,20 +1,11 @@
+import { ANIMA_GROUP_MAX, type PhotoEngine } from './photoSettings'
+import type { PhotoPpmState } from './photoTypes'
+import { PHOTO_FEATURE_ID } from './photoDefinition'
+export { PHOTO_FEATURE_ID, PHOTO_FEATURE_MOD } from './photoDefinition'
+import { sharedModOn } from '@vx/modkit/shared'
 import { PHOTO_LOADERS, type PhotoLoader } from './photoLoader'
 
-/**
- * Whether Photo Feature is acting at all, and its options, as the Mods screen has them set.
- *
- * The build sets them through {@link setPhotoSwitches}, at boot and whenever one moves, and every
- * place the mod acts or shows something asks here.
- *
- * Off stops the mod acting and hides what it made: no new photo, no feed comments, no body
- * details, and no photo, gallery or comment on screen. It never deletes anything: every photo,
- * comment and body stays in the save and the character files, and comes back the moment the mod
- * is on again.
- *
- * Main, shared code and the renderer can all read it; each process holds its own copy and the
- * build sets each one.
- */
-
+/** Photo's gates read the live rules; each entry supplies its process's option reader. */
 export interface PhotoSwitches {
   /** The mod itself. */
   on: boolean
@@ -28,7 +19,7 @@ export interface PhotoSwitches {
   webp: boolean
   /** Her build, chest, hips, backside and hair are asked for, edited and drawn. */
   body: boolean
-  /** A photo of two girls, never more, on one's feed: her own post with a friend, or from a scene. Experimental. */
+  /** The group-photo switch for the engine currently drawing. */
   duo: boolean
 }
 
@@ -43,53 +34,59 @@ export const DEFAULT_PHOTO_SWITCHES: PhotoSwitches = {
   duo: false
 }
 
-let current: PhotoSwitches = DEFAULT_PHOTO_SWITCHES
-const listeners = new Set<() => void>()
+type OptionReader = (optionId: string) => boolean
+let readOption: OptionReader | null = null
+let snapshot = DEFAULT_PHOTO_SWITCHES
+let readGroupSetting: () => { engine: PhotoEngine; groupPhotos: boolean } = () => ({ engine: 'sdxl', groupPhotos: false })
 
-/** Sets the switches, and tells everything showing them. */
-export function setPhotoSwitches(next: Partial<PhotoSwitches>): void {
-  const merged = { ...current, ...next }
-  if (
-    merged.on === current.on &&
-    merged.photos === current.photos &&
-    merged.explicit === current.explicit &&
-    merged.loader === current.loader &&
-    merged.webp === current.webp &&
-    merged.body === current.body &&
-    merged.duo === current.duo
-  ) {
-    return
-  }
-  current = merged
-  for (const listener of listeners) listener()
+export function bindPhotoGroupReader(reader: typeof readGroupSetting): void {
+  readGroupSetting = reader
 }
 
-/** The switches as they stand; the same object until one moves. */
+let readPpmState: () => PhotoPpmState | null = () => null
+
+/** Supplies this process's latest pack state without waiting at a gameplay gate. */
+export function bindPhotoPpmReader(reader: () => PhotoPpmState | null): void {
+  readPpmState = reader
+}
+
+/** Plugs in the synchronous option reader owned by this process's entry. */
+export function bindPhotoOptionReader(reader: OptionReader | null): void {
+  readOption = reader
+}
+
+/** Reads every switch live, retaining identity only while the answers stay the same. */
 export function photoSwitches(): PhotoSwitches {
-  return current
+  const option = readOption
+  if (!option) return DEFAULT_PHOTO_SWITCHES
+  const next: PhotoSwitches = {
+    on: sharedModOn(PHOTO_FEATURE_ID),
+    photos: option('photos'),
+    explicit: option('explicit'),
+    webp: option('webp'),
+    body: option('body'),
+    duo: readGroupSetting().groupPhotos,
+    loader: PHOTO_LOADERS.find(loader => option(loaderOptionId(loader.value)))?.value ?? 'bunny'
+  }
+  if ((Object.keys(next) as (keyof PhotoSwitches)[]).some(key => next[key] !== snapshot[key])) snapshot = next
+  return snapshot
 }
 
-/** For a screen that redraws when a switch moves; answers how to stop listening. */
-export function subscribePhotoSwitches(listener: () => void): () => void {
-  listeners.add(listener)
-  return () => listeners.delete(listener)
-}
-
-/** Whether the mod acts: makes photos, asks for body details, writes feed comments. */
+/** Whether the running mod acts, with the pre-entry default retained during boot. */
 export function photoFeatureOn(): boolean {
-  return current.on
+  return readOption ? sharedModOn(PHOTO_FEATURE_ID) : DEFAULT_PHOTO_SWITCHES.on
 }
 
 /**
  * Whether what the mod has already made is on screen: its photos, its gallery and its feed
  * comments. Whenever the mod is on, whether or not it makes new photos.
  */
-export function photosVisible(switches: PhotoSwitches = current): boolean {
+export function photosVisible(switches: PhotoSwitches = photoSwitches()): boolean {
   return switches.on
 }
 
 /** Whether new photos are made: the mod on, and its "Photo generation" option. */
-export function photoGenerationOn(switches: PhotoSwitches = current): boolean {
+export function photoGenerationOn(switches: PhotoSwitches = photoSwitches()): boolean {
   return switches.on && switches.photos
 }
 
@@ -99,80 +96,28 @@ export function photoGenerationOn(switches: PhotoSwitches = current): boolean {
  */
 export function explicitPhotosAllowed(
   noNsfwImages: boolean,
-  switches: PhotoSwitches = current
+  switches: PhotoSwitches = photoSwitches()
 ): boolean {
   return switches.explicit && !noNsfwImages
 }
 
-/** Whether a shared scene brings a group photo: new photos made, and its option. */
-export function duoPhotosOn(switches: PhotoSwitches = current): boolean {
-  return photoGenerationOn(switches) && switches.duo
+/** Whether the active engine may draw new group photos. SDXL also needs its ppm pack. */
+export function duoPhotosOn(switches: PhotoSwitches = photoSwitches()): boolean {
+  return photoGenerationOn(switches) && switches.duo &&
+    (readGroupSetting().engine === 'anima' || readPpmState() === 'installed')
+}
+
+/** Whether new group photos are drawn with Anima, whose prompt names each person by their look. */
+export function animaGroupsOn(): boolean {
+  return duoPhotosOn() && readGroupSetting().engine === 'anima'
+}
+
+/** Includes the poster; one means only solo photos may be requested. */
+export function photoGroupLimit(): number {
+  return duoPhotosOn() ? (readGroupSetting().engine === 'anima' ? ANIMA_GROUP_MAX : 2) : 1
 }
 
 /** The option that picks one loading animation. */
 export function loaderOptionId(loader: PhotoLoader): string {
   return `loader-${loader}`
-}
-
-/**
- * The mod as a mods screen lists it: what a build with one needs to register it. The ids are
- * written to disk there, so they never change once shipped.
- */
-export const PHOTO_FEATURE_MOD = {
-  id: 'photo-feature',
-  name: 'Photo Feature',
-  author: 'naudh1r',
-  scope: 'anytime' as const,
-  defaultOn: false,
-  blurb:
-    "The girls send photos in their DMs and post them on their feeds, with comments from the rest of campus. Adds a gallery to each contact and optional body details for characters. Separate from the game's own Photos tab, where you make pictures yourself. Needs ComfyUI to draw the pictures, the game's own or yours.",
-  offNote:
-    'Off, nobody takes a new photo, posts get no new comments and body details are not used. Photos, galleries and comments already made are hidden. Nothing is deleted: everything comes back when it is on again.',
-  options: [
-    {
-      id: 'photos',
-      label: 'Photo generation',
-      hint: "Off, no new photos are made, and characters don't know they can send one. Photos already sent stay visible.",
-      default: true
-    },
-    {
-      id: 'explicit',
-      label: 'Explicit photos',
-      hint: 'Off, nobody sends an undressed photo, and ones already sent stay covered. Settings → No NSFW images turns them off too.',
-      default: true
-    },
-    {
-      id: 'body',
-      label: 'Body details',
-      hint: "Gives characters a build and body shape for their pictures. Set them from the main menu, in Manage Characters, under a character's Generation settings.",
-      default: false
-    },
-    {
-      id: 'duo',
-      label: '2 girls 1 photo (experimental)',
-      hint: "A girl's feed post can be a photo of her and a friend, and a scene you are in with other girls can bring a photo of two of them, posted on one's feed. Always two girls, never more. Still being tuned: now and then a face, an outfit or a colour comes out wrong.",
-      default: false
-    },
-    {
-      id: 'webp',
-      label: 'Save photos as WebP',
-      hint: 'New photos are saved as WebP, with no visible quality loss while taking much less space than PNG. Off, they are saved as PNG. Photos already saved stay as they are.',
-      default: true
-    },
-    // One of these is on at a time: the store turns the others off.
-    ...PHOTO_LOADERS.map((loader) => ({
-      id: loaderOptionId(loader.value),
-      label: loader.label,
-      hint: '',
-      default: loader.value === 'bunny',
-      group: 'loader'
-    }))
-  ],
-  optionGroups: [
-    {
-      id: 'loader',
-      label: 'Loading animation',
-      hint: 'The animation shown while a photo is being made.'
-    }
-  ]
 }

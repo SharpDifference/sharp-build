@@ -1,17 +1,17 @@
-import { BUNNYFEEDS, carriedThread } from '../../shared/bunnyfeeds'
+import { BUNNYFEEDS } from '../../shared/bunnyfeeds'
 import {
   globalSlotOf,
   registerPostCarry,
+  readerWordsOf,
   type Character,
-  shownComments,
+  type PostComment,
+  type SocialPost,
   charKeyOf
 } from '@vx/modkit/shared'
 import {
   formatShortGameDate,
   ownsPostComments,
   postVisible,
-  phoneOpen,
-  subscribePhoneView,
   registerHooks,
   type OptionPreviewProps,
   type PostCommentsProps
@@ -20,19 +20,41 @@ import { createElement, lazy, Suspense } from 'react'
 import {
   crowdBlock,
   replierBlock,
+  tagBlock,
+  openingPosterField,
+  openingPosterLine,
   slotCommentLines,
   slotCommentsField
 } from '../prompts/bunnyfeedsPrompt'
+import { fileOpeningTag, fileReaderPictureTag, planOpeningRepliers, withTagHandles } from '../stores/bunnyfeedsTags'
 import {
+  lateRepliersFor,
+  planLateCrowds,
   planSlotCrowds,
-  repliersFor,
   rollFeedComments,
+  replierOf,
   writtenComments
 } from '../stores/bunnyfeedsReplies'
 import { feedStatusLines, fileDueFeedMemories, textLedgerFeedLines } from '../stores/bunnyfeedsMemory'
-import { takeCommented } from '../stores/bunnyfeedsVisit'
+import { feedRecall } from '../stores/bunnyfeedsRecall'
 import { settleFeedReadMark, unreadFeedNotesOf } from '../stores/bunnyfeedsNotes'
-import { useGameStore } from '../stores/gameStore'
+import { readBunnyfeedsContext } from '../stores/bunnyfeedsReadContext'
+import { carriedThread, commentData, postData, readerInScenePicture, visibleFeedComments } from '../stores/bunnyfeedsData'
+import { pickReaderTagFriend } from '../../shared/bunnyfeedsCrowd'
+import { READER_TAG } from '../../shared/bunnyfeedsAbout'
+import { feedPronounsOf } from '../../shared/bunnyfeedsGender'
+import { pictureOf } from '../stores/bunnyfeedsPicture'
+import {
+  aboutCommentsBy,
+  aboutLinesFor,
+  aboutOn,
+  mayPostAbout,
+  legacyAboutLinesFor,
+  photoBeforeAboutPosts,
+  fileAboutPost,
+  forgetAboutPlans,
+  requestAboutPost
+} from '../stores/bunnyfeedsAbout'
 
 // Loaded on first draw, so registering the mod pulls in no screen code.
 const screens = (): Promise<typeof import('../components/BunnyfeedsThread')> =>
@@ -80,39 +102,81 @@ function CommentPillView(props: PostCommentsProps): ReturnType<typeof createElem
 /** How many of her newest posts a prompt with her in it is shown. */
 const RECENT_POSTS = 2
 
+function recentCoverage(cast: readonly Character[]) {
+  const { charInfo } = readBunnyfeedsContext()
+  const posts = new Set<string>()
+  const comments = new Set<string>()
+  for (const { charId } of cast) {
+    for (const post of (charInfo[charId]?.feed ?? []).filter(postVisible).slice(-RECENT_POSTS)) posts.add(post.id)
+    for (const { comment } of aboutCommentsBy(charId, RECENT_POSTS)) comments.add(comment.id)
+  }
+  return { posts, comments }
+}
+
 /**
- * Her newest posts as the feed shows them, and under each what the reader said there and what
- * she answered: so a girl he talks to knows what she posted and what he wrote under it.
+ * Her newest posts as the feed shows them, with the picture on each, and under each what the
+ * reader said there and what she answered: so a girl he talks to knows what she posted and what
+ * he wrote under it.
  */
 function recentPostLines(characters: readonly Character[]): string[] {
-  const { charInfo, date, time, calendar } = useGameStore.getState()
+  const { charInfo, characters: everyone, date, time, heldSlot, calendar, readerPronouns } = readBunnyfeedsContext()
   return characters.flatMap((character) => {
     const posts = (charInfo[character.charId]?.feed ?? [])
       .filter(postVisible)
       .slice(-RECENT_POSTS)
-    if (posts.length === 0) return []
     const name = character.firstName
+    const reader = readerWordsOf(readerPronouns, character.gender ?? 'female')
+    const said = (post: SocialPost): PostComment[] =>
+      visibleFeedComments(post.comments, globalSlotOf(date, time), heldSlot)
+    // What she said under other people's posts about the reader, so she knows where a memory of it came from.
+    const elsewhere = aboutCommentsBy(character.charId, RECENT_POSTS).map(({ posterId, comment }) =>
+      `${name} commented under ${everyone[posterId]?.firstName ?? 'someone'}'s post about the reader: "${comment.text}"`)
     return [
-      `${name}'s latest feed posts, which everyone can see:`,
+      ...(posts.length > 0 ? [`${name}'s latest feed posts, which everyone can see:`] : []),
       ...posts.flatMap((post) => {
-        const said = shownComments(post.comments, date, time)
-        const hers = said.filter(
+        const shown = said(post)
+        const hers = shown.filter(
           (one) =>
-            one.charId === character.charId &&
-            said.some((his) => his.player && his.id === one.replyTo)
+            commentData.read(one).charId === character.charId &&
+            shown.some((his) => commentData.read(his).player && his.id === commentData.read(one).replyTo)
         )
         // Only what she has answered where everyone can see: a comment still waiting on her
         // answer is one she has not read yet, in texts or in person either.
-        const answered = new Set(hers.map((one) => one.replyTo))
-        const his = said.filter((one) => one.player && answered.has(one.id))
+        const answered = new Set(hers.map((one) => commentData.read(one).replyTo))
+        const his = shown.filter((one) => commentData.read(one).player && answered.has(one.id))
+        const { picture, pictureWith, picturePeople } = pictureOf(post)
+        const pictured = picturePeople?.join(', ') ??
+          [feedPronounsOf(character).them, pictureWith].filter(Boolean).join(' and ')
         return [
           `- ${formatShortGameDate(post.date, calendar.season)}: "${post.text}"`,
+          // The picture on it, where one is showing: she knows what she posted, not just its words.
+          ...(picture ? [`  With a photo${pictured ? ` of ${pictured}` : ''}: ${picture}`] : []),
+          ...aboutLines(post, shown, everyone, reader.him),
           ...his.map((one) => `  The reader commented: "${one.text}"`),
-          ...hers.map((one) => `  ${name} answered him: "${one.text}"`)
+          ...hers.map((one) => `  ${name} answered ${reader.him}: "${one.text}"`)
         ]
-      })
+      }),
+      ...elsewhere
     ]
   })
+}
+
+/** On her post about the reader: that it tags him, and who with a stake in it commented under it. */
+function aboutLines(
+  post: SocialPost,
+  shown: readonly PostComment[],
+  everyone: Readonly<Record<string, Readonly<Character>>>,
+  him: string
+): string[] {
+  const data = postData.read(post)
+  if (!data.aboutReader) return []
+  const stake = new Set(data.stakeholders ?? [])
+  const names = [...new Set(shown.flatMap((one) => {
+    const charId = commentData.read(one).charId
+    return charId && stake.has(charId) && everyone[charId] ? [everyone[charId]!.firstName] : []
+  }))]
+  const who = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names[0]
+  return [`  It is about the reader${data.tags?.includes(READER_TAG) ? ` and tags ${him}` : ''}${who ? `; ${who} commented under it` : ''}.`]
 }
 
 /** The thread call, loaded the first time it is needed. */
@@ -120,30 +184,98 @@ function threads(): Promise<typeof import('../stores/bunnyfeedsThreads')> {
   return import('../stores/bunnyfeedsThreads')
 }
 
-// Closing the phone ends a visit: everything he commented during it goes out as one call.
-let wasPhoneOpen = phoneOpen()
-subscribePhoneView(() => {
-  const beforeOpen = wasPhoneOpen
-  wasPhoneOpen = phoneOpen()
-  if (!beforeOpen || wasPhoneOpen || !takeCommented()) return
+/** Files the memories due by the next slot and asks for any answers still owed. */
+function settleFeed(): void {
+  const { date, time } = readBunnyfeedsContext()
+  fileDueFeedMemories(globalSlotOf(date, time) + 1)
   void threads().then((module) => module.armFeedThreads('next'))
-})
+}
 
 /** Whether Bunnyfeeds is the mod drawing post comments, and so the one asking for them. */
 function writesComments(): boolean {
   return ownsPostComments(BUNNYFEEDS)
 }
 
+interface ScenePostComments {
+  request: AbortSignal
+  cast: readonly Character[]
+  date: number
+  aboutReader: boolean
+  readerCandidate: boolean
+}
+
+const readerTagReplies = new WeakMap<AbortSignal, string>()
+
+/**
+ * The friend and crowd blocks for a post asked for outside the slot's opening, one entry for each
+ * character who may write it, as the opening's own posters get them. A post no follower would
+ * answer still gets one of her friends.
+ */
+function latePostLines(posters: readonly Character[], scene?: ScenePostComments): string[] {
+  if (posters.length === 0) return []
+  const game = readBunnyfeedsContext()
+  const { npcRelationships } = game
+  const planned = planLateCrowds(posters.map(character => character.charId))
+  const entries = posters.map(character => {
+    const plan = planned.get(character.charId)!
+    return {
+      character,
+      charKey: charKeyOf(character.firstName, character.lastName),
+      plan,
+      repliers: lateRepliersFor(character.charId, npcRelationships, plan.picture === 0)
+    }
+  })
+  const poster = entries[0]
+  const friends = scene?.readerCandidate ? game.chars.filter(id => {
+    const character = game.characters[id]
+    const info = game.charInfo[id]
+    return character && info?.nameKnown && mayPostAbout(character, info, game.date)
+  }) : []
+  const joining = scene?.readerCandidate ? pickReaderTagFriend(npcRelationships, poster.character.charId, friends) : null
+  const readerFriend = joining ? replierOf(joining, poster.character.charId, npcRelationships) : null
+  let readerLine: string[] = []
+  if (scene && joining && readerFriend && !poster.repliers.some(one => one.character.charId === joining)) {
+    readerTagReplies.set(scene.request, joining)
+    poster.repliers.push(readerFriend)
+  }
+  if (readerFriend) {
+    readerLine = [`If the picture shows the reader, ${readerFriend.character.firstName} ("${readerFriend.charKey}") replies too. They are friends with the poster and the reader.`]
+  }
+  const repliers = replierBlock(entries, false)
+  const crowd = crowdBlock(entries.map(({ character, charKey, plan }) => ({ name: character.firstName, charKey, ...plan })))
+  return ['', ...repliers, ...readerLine, ...(repliers.length > 0 ? [''] : []), ...crowd]
+}
+
 registerHooks(BUNNYFEEDS, {
   prompts: {
-    scene: { lines: ({ cast }) => recentPostLines(cast) },
+    // On a continuation the summary and transcript follow the current action.
+    scene: {
+      lines: ({ cast, query }) => [
+        ...recentPostLines(cast),
+        ...feedRecall(cast, query.split('\n', 1)[0], () => recentCoverage(cast))
+      ]
+    },
     dm: { lines: ({ character }) => recentPostLines([character]) },
     // The replies each post arrives with, asked for while Bunnyfeeds draws the comments.
     'slot-posts': {
-      lines: () => (writesComments() ? slotCommentLines() : []),
+      lines: (ctx) => {
+        if (!writesComments()) return []
+        const { posters, scenePost } = ctx as typeof ctx & { scenePost?: ScenePostComments }
+        let about: string[] = []
+        if (posters?.[0] && aboutOn()) {
+          if (scenePost?.aboutReader) about = aboutLinesFor(posters[0], scenePost.cast, scenePost.request, scenePost.date)
+          else if (!scenePost && !photoBeforeAboutPosts()) about = legacyAboutLinesFor(posters)
+        }
+        if (about.length) return about
+        return [
+          ...slotCommentLines(),
+          ...(scenePost ? [] : [openingPosterLine]),
+          ...latePostLines(posters ?? [], scenePost)
+        ]
+      },
       fields: (): Record<string, unknown> =>
-        writesComments() ? { comments: slotCommentsField() } : {},
-      required: () => (writesComments() ? ['comments'] : [])
+        writesComments() ? { comments: slotCommentsField(), posterReplies: openingPosterField() } : {},
+      required: () => (writesComments() ? ['comments', 'posterReplies'] : [])
     },
     // Comments under her posts are the feed's, not her texts'.
     'text-ledger': { lines: ({ charKeys }) => textLedgerFeedLines(charKeys) }
@@ -152,17 +284,15 @@ registerHooks(BUNNYFEEDS, {
   // The feed memories the next slot files, with its answers, in the slot's closing report.
   slotStatusLines: ({ nextSlot }) => feedStatusLines(nextSlot),
 
-  // The roster girls who may reply under each of the slot's posts, described in their own voices.
   requests: {
+    dm: (request, { character, newMessage }) => {
+      const lines = feedRecall([character], newMessage, () => recentCoverage([character]))
+      return lines.length ? { ...request, user: [...lines, '', request.user].join('\n') } : request
+    },
+    // The roster girls who may reply under each of the slot's posts, described in their own voices.
     'slot-intro': (request, { input }) => {
-      const { npcRelationships } = useGameStore.getState()
-      const repliers = replierBlock(
-        input.posters.map(({ character }) => ({
-          character,
-          charKey: charKeyOf(character.firstName, character.lastName),
-          repliers: repliersFor(character.charId, npcRelationships)
-        }))
-      )
+      const opening = planOpeningRepliers(input.posters, { date: input.date, time: input.time }, writesComments())
+      const repliers = [...replierBlock(opening), ...tagBlock(opening).flatMap((line, i) => (i === 0 ? ['', line] : [line]))]
       // How many reply under each post, rolled now so the call writes those and no more.
       const planned = writesComments()
         ? planSlotCrowds(input.posters.map(({ character }) => character.charId))
@@ -195,22 +325,31 @@ registerHooks(BUNNYFEEDS, {
 
   // Held memories whose answers show next slot are filed now, so the boundary save carries them;
   // then whatever the phone-close call never answered is asked for.
-  slotSettled: () => {
-    const { date, time } = useGameStore.getState()
-    fileDueFeedMemories(globalSlotOf(date, time) + 1)
-    void threads().then((module) => module.armFeedThreads('next'))
+  // A scene with others in it may end in a post about the reader.
+  slotSettled: (ctx) => {
+    settleFeed()
+    requestAboutPost(ctx)
   },
+
+  // A post about the reader sorts among its slot's posts by when it was filed.
+  postOutAt: (post) => postData.read(post).outAt,
 
   // Files the replies too. A post another mod is putting a picture on (its "image") draws more.
   fileFeedPost: (filing) => {
     if (!writesComments()) return
+    if (fileAboutPost(filing)) return
+    fileReaderPictureTag(filing)
     const reply = filing.reply as { comments?: unknown; image?: unknown }
     const picture = typeof reply.image === 'string' && reply.image.trim() !== ''
-    const comments = rollFeedComments(
-      filing.charId,
-      writtenComments(reply.comments, filing.charId),
-      picture
-    )
+    const openingFriends = fileOpeningTag(filing)
+    const request = filing.reply.scenePostRequest
+    const extra = request instanceof AbortSignal ? readerTagReplies.get(request) : undefined
+    const ownerReplies = request || filing.reply.photoScenePost ? undefined : filing.reply.posterReplies
+    const written = writtenComments(reply.comments, filing.charId, ownerReplies)
+    const readerTagged = readerInScenePicture(filing)
+    const normal = extra && !readerTagged ? written.filter(one => one.charId !== extra) : written
+    const rolled = rollFeedComments(filing.charId, normal, picture, openingFriends + Number(!!extra && readerTagged))
+    const comments = openingFriends > 1 ? withTagHandles(rolled) : rolled
     if (comments.length > 0) filing.post = { ...filing.post, comments }
   },
 
@@ -219,7 +358,7 @@ registerHooks(BUNNYFEEDS, {
     View: FeedPreviewView,
     Action: CommentPillView,
     // His own, a roster girl's, and every reply: comments only Bunnyfeeds writes.
-    claims: (comment) => Boolean(comment.player || comment.charId || comment.replyTo)
+    claims: (comment) => Boolean(commentData.read(comment).player || commentData.read(comment).charId || commentData.read(comment).replyTo)
   },
 
   // What each choice of followers' faces looks like, under the choice on the Mods screen.
@@ -235,7 +374,7 @@ registerHooks(BUNNYFEEDS, {
   },
 
   gameEntered: () => {
-    takeCommented()
+    forgetAboutPlans()
     settleFeedReadMark()
     void threads().then((module) => module.resetFeedThreads())
   }

@@ -1,6 +1,8 @@
 import { CHARACTER_FILE_NAME } from './characterFiles'
-import { characterLoraToStore, DEFAULT_LORA_WEIGHT, isLoraWeight } from './comfyModels'
+import { DEFAULT_LORA_WEIGHT, isLoraWeight, loraToStore } from './comfyModels'
+import { SUBJECT_TAGS, withoutSubjectTags } from './defaultTags'
 import { EMOTIONS } from './emotions'
+import { genderOf } from './gender'
 import { assertSafeId, validateRecord, type ValidateRecordOptions } from './jsonValidate'
 import { allFollowMain } from './outfits'
 import { defaultSpriteScale } from './spriteScale'
@@ -11,7 +13,8 @@ import {
   type CharacterBrief,
   type CharacterLoraBrief,
   type DefaultsStatus,
-  type Emotion
+  type Emotion,
+  type Gender
 } from './types'
 import { randomId } from './uuid'
 
@@ -25,18 +28,17 @@ import { randomId } from './uuid'
 /** Schema version this build reads and writes. */
 export const CHARACTER_SCHEMA_VERSION = 3
 
-/** The tags every render opens her appearance with. */
-export const SUBJECT_TAGS: readonly string[] = ['1girl', 'mature_female']
-
 /** What a character record must carry; where it is kept names her. */
 const CHARACTER_REQUIRED: Record<
   keyof Omit<
     Character,
+    | 'attractedTo'
     | 'brief'
     | 'charId'
     | 'customCgs'
     | 'customOutfits'
     | 'ex'
+    | 'gender'
     | 'lora'
     | 'negativeTags'
     | 'profileCrop'
@@ -153,10 +155,14 @@ function emptyBehavior(): CharacterBehavior {
 /**
  * The pre-LLM record a new character starts as; an empty `pose` marks her as not generated.
  * The brief rides along until her sheet lands, so an interrupted write can be rerun from it.
+ * Her gender is written only for a male character, and her appearance opens on `subject`, the
+ * subject tags in force for it.
  */
 export function newCharacter(
   firstName: string,
   lastName: string,
+  gender: Gender,
+  subject: readonly string[],
   brief?: CharacterBrief
 ): Character {
   return {
@@ -164,6 +170,7 @@ export function newCharacter(
     charId: randomId(),
     firstName,
     lastName,
+    ...(gender === 'male' ? { gender: 'male' as const } : {}),
     personality: '',
     behavior: emptyBehavior(),
     backstory: '',
@@ -177,11 +184,11 @@ export function newCharacter(
     traits: [],
     preferredStat: 'heart',
     // The tagless default; the write pipeline sets the real one from her build.
-    height: defaultSpriteScale([]),
+    height: defaultSpriteScale([], gender),
     generationSeed: randomSeed(),
     seedFollowsMain: allFollowMain(),
     setSeeds: {},
-    baseAppearance: [...SUBJECT_TAGS],
+    baseAppearance: [...subject],
     pose: '',
     outfit: [],
     peOutfit: [],
@@ -195,6 +202,11 @@ export function newCharacter(
 /** Whether the LLM has filled her sheet in: an empty `pose` is the marker a new record carries. */
 export function isWritten(character: Character): boolean {
   return character.pose !== ''
+}
+
+/** What two characters on one roster, its graduates among them, may not share. */
+export function firstNameKeyOf(character: Character): string {
+  return character.firstName.trim().toLowerCase()
 }
 
 /** One sensible tag per emotion, drawn only from the groups Appendix A defines. */
@@ -235,29 +247,35 @@ function joinedTags(...groups: readonly (readonly string[])[]): string[] {
 
 /**
  * Her sheet with the LoRA the New Character modal picked: the LoRA on her record, its trigger
- * word and appearance tags after the subject tags, and its outfit tags in her default outfit.
- * A group the player filled stands in for the one her sheet already holds where `replace` is
- * on, and goes in front of it otherwise; a group left empty keeps what her sheet holds.
+ * word and appearance tags after `subject`, the subject tags in force for her gender, and its
+ * outfit tags in her default outfit. A group the player filled stands in for the one her sheet
+ * already holds where `replace` is on, and goes in front of it otherwise; a group left empty
+ * keeps what her sheet holds.
  */
-export function withCharacterLora(character: Character, lora: CharacterLoraBrief): Character {
+export function withCharacterLora(
+  character: Character,
+  lora: CharacterLoraBrief,
+  subject: readonly string[]
+): Character {
   const appearance = joinedTags([lora.trigger], lora.appearance)
   const outfit = joinedTags(lora.outfit)
-  const written = character.baseAppearance.filter((tag) => !SUBJECT_TAGS.includes(tag))
+  const gender = genderOf(character)
+  const written = withoutSubjectTags(character.baseAppearance, gender, subject)
   const baseAppearance = joinedTags(
-    SUBJECT_TAGS,
+    subject,
     appearance,
     lora.replace && appearance.length > 0 ? [] : written
   )
   return {
     ...character,
-    lora: characterLoraToStore(
+    lora: loraToStore(
       lora.name,
       isLoraWeight(lora.weight) ? lora.weight : DEFAULT_LORA_WEIGHT
     ),
     baseAppearance,
     outfit: joinedTags(outfit, lora.replace && outfit.length > 0 ? [] : character.outfit),
     // Her build tags may have changed, and the height is read off them.
-    height: defaultSpriteScale(baseAppearance)
+    height: defaultSpriteScale(baseAppearance, gender)
   }
 }
 

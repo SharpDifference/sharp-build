@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron'
+import type { ModInstallProgress, ModUpdateStatus } from '@shared/modInstall'
 import type { VenusUniversityApi } from './api'
-import { photoApi } from './photoApi'
 
 /**
  * The bridge implementation; every method's contract is documented on {@link VenusUniversityApi}
@@ -33,7 +33,6 @@ const api: VenusUniversityApi = {
     read: key => ipcRenderer.invoke('soundtracks:read', key),
     cleanup: () => ipcRenderer.invoke('soundtracks:cleanup')
   },
-  ...photoApi,
   assets: {
     getPoseManifest: () => ipcRenderer.invoke('assets:getPoseManifest'),
     getQuickstart: () => ipcRenderer.invoke('assets:getQuickstart'),
@@ -83,6 +82,34 @@ const api: VenusUniversityApi = {
       ipcRenderer.on('mods:devChanged', wrapped)
       return () => ipcRenderer.removeListener('mods:devChanged', wrapped)
     },
+    pending: () => ipcRenderer.invoke('mods:pending'),
+    undoAll: () => ipcRenderer.invoke('mods:undoAll'),
+    discardPending: () => ipcRenderer.invoke('mods:discardPending'),
+    goBack: (id, version) => ipcRenderer.invoke('mods:goBack', id, version),
+    installed: () => ipcRenderer.invoke('mods:installed'),
+    addSource: (address) => ipcRenderer.invoke('mods:addSource', address),
+    removeSource: (address) => ipcRenderer.invoke('mods:removeSource', address),
+    setAllowUnreviewedMain: (on) => ipcRenderer.invoke('mods:setAllowUnreviewedMain', on),
+    image: (source, url) => ipcRenderer.invoke('mods:image', source, url),
+    updateStatus: () => ipcRenderer.invoke('mods:updateStatus'),
+    onUpdatesChanged: (listener) => {
+      const wrapped = (_event: unknown, status: ModUpdateStatus): void => listener(status)
+      ipcRenderer.on('mods:updatesChanged', wrapped)
+      return () => ipcRenderer.removeListener('mods:updatesChanged', wrapped)
+    },
+    sources: () => ipcRenderer.invoke('mods:sources'),
+    plan: (request) => ipcRenderer.invoke('mods:plan', request),
+    install: (plan) => ipcRenderer.invoke('mods:install', plan),
+    remove: (id, orphaned) => ipcRenderer.invoke('mods:remove', id, orphaned),
+    undoPending: (id) => ipcRenderer.invoke('mods:undoPending', id),
+    onInstallProgress: (listener) => {
+      const wrapped = (_event: unknown, progress: ModInstallProgress): void => listener(progress)
+      ipcRenderer.on('mods:installProgress', wrapped)
+      return () => ipcRenderer.removeListener('mods:installProgress', wrapped)
+    },
+    migration: () => ipcRenderer.invoke('mods:migration'),
+    migrationAnswer: (kind: 'offered' | 'dismissed', ids: string[]) => ipcRenderer.invoke('mods:migrationAnswer', kind, ids),
+    booted: () => ipcRenderer.invoke('mods:booted'),
     restart: () => ipcRenderer.invoke('mods:restart')
   },
   app: {
@@ -101,8 +128,6 @@ const api: VenusUniversityApi = {
       ipcRenderer.invoke('llm:generateProfiles', request, group),
     generateOccasions: (request, group) =>
       ipcRenderer.invoke('llm:generateOccasions', request, group),
-    generateSecrets: (request, group) =>
-      ipcRenderer.invoke('llm:generateSecrets', request, group),
     generateQuiz: (request) => ipcRenderer.invoke('llm:generateQuiz', request),
     listModels: (endpointUrl, apiKey) => ipcRenderer.invoke('llm:listModels', endpointUrl, apiKey),
     testWriter: (candidate) => ipcRenderer.invoke('llm:testWriter', candidate),
@@ -119,8 +144,6 @@ const api: VenusUniversityApi = {
     completeIntro: (request, group) => ipcRenderer.invoke('llm:completeIntro', request, group),
     completeEndingPosts: (request, group) =>
       ipcRenderer.invoke('llm:completeEndingPosts', request, group),
-    completeFeedThreads: (request, group) =>
-      ipcRenderer.invoke('llm:completeFeedThreads', request, group),
     completeTexting: (request, group) =>
       ipcRenderer.invoke('llm:completeTexting', request, group),
     onSceneDelta: (listener) => {
@@ -143,8 +166,8 @@ const api: VenusUniversityApi = {
   },
   chars: {
     list: () => ipcRenderer.invoke('chars:list'),
-    create: (firstName, lastName, brief, reference) =>
-      ipcRenderer.invoke('chars:create', firstName, lastName, brief, reference),
+    create: (firstName, lastName, gender, brief, reference) =>
+      ipcRenderer.invoke('chars:create', firstName, lastName, gender, brief, reference),
     reference: (charId) => ipcRenderer.invoke('chars:reference', charId),
     update: (character) => ipcRenderer.invoke('chars:update', character),
     delete: (charId) => ipcRenderer.invoke('chars:delete', charId),
@@ -158,8 +181,8 @@ const api: VenusUniversityApi = {
     readWardrobeImage: (charId, target, image) =>
       ipcRenderer.invoke('chars:readWardrobeImage', charId, target, image),
     readImage: (charId, rel) => ipcRenderer.invoke('chars:readImage', charId, rel),
-    applyWardrobeFix: (charId, target, images, paintLayer, kind) =>
-      ipcRenderer.invoke('chars:applyWardrobeFix', charId, target, images, paintLayer, kind),
+    applyWardrobeFix: (charId, target, images, paintLayer, kind, base) =>
+      ipcRenderer.invoke('chars:applyWardrobeFix', charId, target, images, paintLayer, kind, base),
     discardWardrobeLayer: (charId, target, kind) =>
       ipcRenderer.invoke('chars:discardWardrobeLayer', charId, target, kind),
     profileCrop: (charId) => ipcRenderer.invoke('chars:profileCrop', charId),
@@ -218,8 +241,10 @@ const api: VenusUniversityApi = {
       ipcRenderer.invoke('saves:exportEndingArt', playthroughId, semesterId),
     readProfilePicture: (playthroughId) =>
       ipcRenderer.invoke('saves:readProfilePicture', playthroughId),
-    writeProfilePicture: (playthroughId, png) =>
-      ipcRenderer.invoke('saves:writeProfilePicture', playthroughId, png),
+    readProfileSource: (playthroughId) =>
+      ipcRenderer.invoke('saves:readProfileSource', playthroughId),
+    writeProfilePicture: (playthroughId, png, source) =>
+      ipcRenderer.invoke('saves:writeProfilePicture', playthroughId, png, source),
     deleteProfilePicture: (playthroughId) =>
       ipcRenderer.invoke('saves:deleteProfilePicture', playthroughId)
   },
@@ -265,8 +290,10 @@ const api: VenusUniversityApi = {
       ipcRenderer.invoke('comfy:generateCg', character, position, seed, staged, edit),
     generateOutfit: (character, set, emotion, seed, staged, edit) =>
       ipcRenderer.invoke('comfy:generateOutfit', character, set, emotion, seed, staged, edit),
-    fixHands: (character, target, paintLayer, seed) =>
-      ipcRenderer.invoke('comfy:fixHands', character, target, paintLayer, seed)
+    fixHands: (character, target, paintLayer, denoise, seed) =>
+      ipcRenderer.invoke('comfy:fixHands', character, target, paintLayer, denoise, seed),
+    repaint: (character, target, source, paintLayer, mask, denoise, seed) =>
+      ipcRenderer.invoke('comfy:repaint', character, target, source, paintLayer, mask, denoise, seed)
   },
   jobs: {
     cancelGroup: (group) => ipcRenderer.invoke('jobs:cancelGroup', group),

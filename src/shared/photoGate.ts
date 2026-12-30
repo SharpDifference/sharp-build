@@ -1,4 +1,5 @@
-import { saysAny } from './photoWords'
+import { type PhotoGender } from './photoGender'
+import { saysAny, withoutHarmlessPhrases } from './photoWords'
 import { dispositionOf, hasTrait, type Character, type CharFlags } from '@vx/modkit/shared'
 
 /**
@@ -181,20 +182,110 @@ const SUGGESTIVE_WORDS = [
   'in bed',
   'bedroom eyes',
   'shower',
+  'showering',
   'bath',
   'changing room',
   'skimpy',
   'revealing'
 ]
 
+/** A bare male upper body does not undress the lower half. */
+export function maleTopBare(caption: string): boolean {
+  const text = caption.toLowerCase()
+  return (
+    saysAny(text, [
+      'shirtless',
+      'topless',
+      'bare-chested',
+      'bare chested',
+      'bare chest',
+      'bare torso',
+      'bare front',
+      'chest bare',
+      'exposed chest',
+      'nude from the waist up',
+      'naked from the waist up',
+      'bare from the waist up',
+      'undressed from the waist up'
+    ]) ||
+    /\b(?:without (?:a |his )?shirt|shirt (?:off|removed)|nothing (?:on|covering) (?:his )?(?:chest|torso|upper body))\b/.test(
+      text
+    ) ||
+    (/\b(?:wearing only|wearing nothing but|dressed in only|clad only in)\b/.test(text) &&
+      saysAny(text, ['shorts', 'pants', 'jeans', 'trousers', 'boxers', 'briefs', 'swim trunks']))
+  )
+}
+
 /**
  * What the picture she described actually is. Read off her own words rather than a flag she
  * set beside them: the flag is what she says, this is what she wrote.
  */
-export function describedPhotoTier(photoPrompt: string): PhotoTier {
-  const text = photoPrompt.toLowerCase()
-  if (!text.trim()) return 'none'
-  if (saysAny(text, EXPLICIT_WORDS)) return 'explicit'
+export function describedPhotoTier(photoPrompt: string, gender: PhotoGender = 'female'): PhotoTier {
+  if (!photoPrompt.trim()) return 'none'
+  const text = withoutHarmlessPhrases(photoPrompt.toLowerCase())
+  if (gender === 'male') {
+    // An uncovered upper body is ordinary; removing a lower garment still is not.
+    const upperOnly = [
+      'topless',
+      'bare-chested',
+      'bare chested',
+      'bare chest',
+      'bare torso',
+      'bare front',
+      'bare from the waist up',
+      'chest bare',
+      'exposed chest',
+      'shirtless',
+      'nipple',
+      'nothing covering'
+    ]
+    const onlyGarment = [
+      'wearing only',
+      'wearing nothing but',
+      'dressed in only',
+      'in only her',
+      'clad only in'
+    ]
+    const explicit = EXPLICIT_WORDS.filter(
+      (word) => !upperOnly.includes(word) && !onlyGarment.includes(word)
+    )
+    // The garment coming off within its own clause, other garments joined by "and" included: "his
+    // shorts and damp socks off", "shorts have been taken all the way off". Where he is in or
+    // wearing the garment, the removal needs a verb such as "pulled" or "are" before it ("in his
+    // shorts and socks pulled down"), and "and" before anything but another garment starts a
+    // separate action ("in gym shorts and looks down at his phone"). "On" closing its phrase
+    // ("shorts on and shoes off"), a comma or a word starting another predicate ends the clause.
+    // His garment lying on the floor or ground is off as well.
+    const bottomOff =
+      /\b(?:pulling|tugging|sliding|taking) (?:down|off) (?:his |her |the )?(?:pants|shorts|boxers|briefs|underwear)\b|\b(?:bottomless|no (?:bottoms|underwear|boxers|briefs|pants)|without (?:underwear|boxers|briefs|pants)|(?<!\b(?:in|wearing|wears|wore|into)(?: only| just)? )\bhis (?:pants|shorts|trousers|boxers|briefs|underwear)(?: (?!(?:with|without|while|but|as|after|before|then|so|when|until)\b)[a-z'-]+){0,6} on the (?:floor|ground)|(?<!\b(?:in|wearing|wears|wore|into)(?: only| just)?(?: (?:his|her|the|a|some))?(?: (?!(?:his|her|the|a|some)\b)[a-z'-]+){0,2} )(?:pants|shorts|trousers|boxers|briefs|underwear)(?: (?!(?:on(?= and\b|,|\.|$)|with|without|while|but|as|after|before|then|so|when|until)\b)[a-z'-]+){0,8} (?:down|off|aside)|(?:pants|shorts|trousers|boxers|briefs|underwear)(?: (?!(?:and|with|without|while|but|as|after|before|then|so|when|until)\b)[a-z'-]+){0,8} (?:down|off|aside)(?<=\b(?:are|were|is|was|got|gets|been|taken|torn|thrown|[a-z]+ed)(?: [a-z'-]+){0,2} (?:down|off|aside))|(?:pants|shorts|trousers|boxers|briefs|underwear)(?: and (?:(?:his|her|the|a|an) )?(?:pants|shorts|trousers|boxers|briefs|underwear|jeans|socks|shoes|sneakers|boots|sandals|shirt|t-shirt|tee|top|jacket|hoodie|belt))+(?: (?!(?:and|with|without|while|but|as|after|before|then|so|when|until)\b)[a-z'-]+){0,4}? (?:are|were|is|was|got|gets|been|taken|torn|thrown|[a-z]+ed)(?: [a-z'-]+){0,2}? (?:down|off|aside)|(?:naked|nude|bare) (?:from the waist down|below the waist)|nothing (?:on )?below)\b/
+    const onlyTop =
+      /\b(?:wearing only|wearing nothing but|dressed in only|clad only in|in only his)\b/.test(
+        text
+      ) &&
+      !saysAny(text, [
+        'shorts',
+        'pants',
+        'jeans',
+        'trousers',
+        'boxers',
+        'briefs',
+        'underwear',
+        'swim trunks',
+        'swimsuit',
+        'towel'
+      ])
+    const upper = text
+      .replace(/\bwearing nothing but\b/g, 'wearing only')
+      .replace(/\b(?:naked|nude|bare|undressed) (?:from the waist up|above the waist)\b/g, '')
+      .replace(/\bnothing (?:covering|on) (?:his )?(?:chest|torso|upper body)\b/g, '')
+    if (
+      saysAny(upper, explicit) ||
+      saysAny(text, ['penis', 'cock', 'dick', 'testicles', 'anus']) ||
+      bottomOff.test(text) ||
+      onlyTop
+    )
+      return 'explicit'
+  } else if (saysAny(text, EXPLICIT_WORDS)) return 'explicit'
   if (saysAny(text, SUGGESTIVE_WORDS)) return 'suggestive'
   return 'everyday'
 }
@@ -247,11 +338,62 @@ const PARTNER_BODY_WORDS = ['penis', 'cock', 'dick']
 /** What a caption calls the toy she is using by herself: "a dildo shaped like a cock" is hers. */
 const TOY_WORDS = ['dildo', 'vibrator', 'toy', 'magic wand']
 
+/**
+ * "Kissing her" or "riding her" is somebody else unless what follows is plainly one of her own
+ * animals or things: "riding her bike", "kissing her old cat". Anything else, a person, a body
+ * part or a word carrying on the act, stays a partner.
+ */
+const HER_OWN_THING =
+  '(?:pet|cat|kitten|dog|puppy|pup|horse|pony|bunny|rabbit|hamster|bird|parrot|bike|bicycle|scooter|skateboard|board|motorbike|motorcycle|moped|phone|mug|cup|coffee|plushie|plush|teddy|stuffed animal|pillow|guitar|trophy|medal|ring|necklace)s?'
+/** Words that start a phrase of their own, so what follows them is not hers: "kissing her on her bike". */
+const NOT_A_MODIFIER =
+  '(?:on|in|at|beside|by|near|next|with|to|toward|towards|under|over|behind|against|across|around|from|for|of|onto|into|while|and|or|but|as|the|a|an|her|his|their|my|your)'
+/** What may follow her own thing for it to end the phrase: "her dog walker" is a person. */
+const PHRASE_ENDS =
+  '(?=\\s*(?:$|[,.;:!?)])|\\s+(?:on|in|at|across|around|along|through|to|toward|towards|into|onto|over|under|past|up|down|by|near|beside|behind|with|without|while|and|or|but|as|for|from|before|after|again|gently|softly|goodbye|goodnight|hello)\\b)'
+const HER_AS_PARTNER = new RegExp(
+  `\\b(?:kissing|riding) her\\b(?!(?:\\s+(?!${NOT_A_MODIFIER}\\b)[a-z'-]+){0,2}?\\s+${HER_OWN_THING}(?![\\w-])${PHRASE_ENDS})`
+)
+
 /** Whether a caption puts anybody but her in the picture. */
-export function describesSomebodyElse(photoPrompt: string): boolean {
+export function describesSomebodyElse(
+  photoPrompt: string,
+  gender: PhotoGender = 'female',
+  duo = false
+): boolean {
   const text = photoPrompt.toLowerCase()
-  if (saysAny(text, NOT_SOLO_WORDS)) return true
-  return saysAny(text, PARTNER_BODY_WORDS) && !saysAny(text, TOY_WORDS)
+  if (HER_AS_PARTNER.test(text)) return true
+  if (duo) {
+    const acts = NOT_SOLO_WORDS.slice(NOT_SOLO_WORDS.indexOf('blowjob'))
+    return saysAny(text, [
+      ...acts,
+      'threesome',
+      'three girls',
+      'three boys',
+      'third person',
+      'third girl',
+      'third boy',
+      'another girl',
+      'another boy'
+    ])
+  }
+  const other =
+    gender === 'male' ? NOT_SOLO_WORDS.filter((word) => !word.startsWith('his ')) : NOT_SOLO_WORDS
+  if (
+    saysAny(text, [
+      ...other,
+      ...(gender === 'male' ? ['with her'] : []),
+      'another boy',
+      'other boy',
+      'two boys',
+      'girlfriend'
+    ])
+  )
+    return true
+  return (
+    saysAny(text, gender === 'male' ? ['pussy', 'vagina', 'clitoris'] : PARTNER_BODY_WORDS) &&
+    !saysAny(text, TOY_WORDS)
+  )
 }
 
 /** One photo request, once the gate has had its say. */
@@ -279,17 +421,24 @@ export function settlePhoto(input: {
    * can under-report what it drew, so whichever of the two says more is the one taken.
    */
   stated?: PhotoTier
+  gender?: PhotoGender
+  /** A known companion; body pronouns may refer to either of the two, never a third. */
+  companionGender?: PhotoGender
 }): PhotoVerdict {
   const { sendPhoto, photoPrompt, allowed, stated } = input
   if (!sendPhoto || !photoPrompt.trim()) return { send: false, tier: 'none' }
   if (allowed === 'none') return { send: false, tier: 'none', note: 'she sends him nothing' }
-  if (describesSomebodyElse(photoPrompt)) {
+  if (describesSomebodyElse(photoPrompt, input.gender, input.companionGender !== undefined)) {
     return { send: false, tier: 'none', note: 'the picture is not of her alone' }
   }
 
-  const described = describedPhotoTier(photoPrompt)
-  const tier =
-    stated && rankOf(stated) > rankOf(described) ? stated : described
+  const own = describedPhotoTier(photoPrompt, input.gender)
+  const companion =
+    input.companionGender === undefined
+      ? 'none'
+      : describedPhotoTier(photoPrompt, input.companionGender)
+  const described = rankOf(own) >= rankOf(companion) ? own : companion
+  const tier = stated && rankOf(stated) > rankOf(described) ? stated : described
   if (rankOf(tier) > rankOf(allowed)) {
     return {
       send: false,

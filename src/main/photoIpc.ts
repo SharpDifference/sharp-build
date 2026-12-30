@@ -1,28 +1,46 @@
-import './localPhotoBackup'
+import { registerPhotoBackup } from './localPhotoBackup'
 import { registerImagePromptDraft } from '@vx/modkit/shared'
-import { registerPhotoDraft } from '../shared/modEntries/photo-feature'
-import type { IpcMainInvokeEvent } from 'electron'
-import type { PhotoRenderOptions } from '../shared/photoTypes'
+import { registerPhotoDraft } from '../shared/photoDraft'
+import { BrowserWindow } from 'electron'
+import {
+  installComfyNodePack,
+  completeModStructured,
+  type InvokeContext,
+  type InvokeHandler
+} from '@vx/modkit/main'
+import { scenePhotoRequest, type ScenePhotoCall, type ScenePhotoShot } from '../shared/photoScene'
+import { aftermathPhotoRequest, type AftermathPhotoCall } from '../shared/photoAftermath'
+import type { PhotoOrientation, PhotoRenderOptions } from '../shared/photoTypes'
+import type { PlayerPortraitDraw } from '../shared/photoPlayerLook'
+import { keepPlayerPortraitWebp, readPlayerLook, readPlayerPortrait, savePlayerLook } from './photoPlayerPortrait'
+import { PHOTO_FEATURE_ID } from '../shared/photoSwitches'
+import { photoConfiguration, savePhotoSettings } from './photoSettings'
+import { PPM_PACK } from './photoNodePack'
 import { appError, type Character } from '@vx/modkit/shared'
 import {
   carryPhotos,
-  retirePhoto,
+  drawPlayerPortrait,
+  playerPortraitLoraChange,
+  playerPortraitSetup,
+  reserveRedrawName,
+  replacePhoto,
+  sweepPhotos,
+  sweepAllPhotos,
   photoInfo,
+  photoPpmState,
   dropPhoto,
   generateDuoPhoto,
+  generateGroupPhoto,
+  photoLoraChange,
+  importChatPhoto,
   generatePhoto,
+  soloPhotoOrientation,
   photoLanded,
   readPhotoBytes,
   reservePhotoName,
   storeWebpPhoto,
   validatePhotoOverrides
 } from './services/localPhotoService'
-
-/**
- * The three channels the photo feature adds, registered from here rather than written into
- * `ipc.ts`: that file is handed this module's `registerPhotoIpc` and its own `handle`, so the
- * hook it carries is an import and a call.
- */
 
 interface PhotoRender {
   controller: AbortController
@@ -45,7 +63,7 @@ async function cancelPhoto(playthroughId: string, charId: string, file: string):
 
 /** Calls the kit directly; each reserved picture owns its signal and window progress. */
 function runPhoto(
-  event: IpcMainInvokeEvent,
+  event: InvokeContext,
   playthroughId: string,
   charId: string,
   file: string,
@@ -55,11 +73,15 @@ function runPhoto(
   const previous = renders.get(key)
   previous?.controller.abort()
   const controller = new AbortController()
+  const abort = (): void => controller.abort()
+  event.signal.addEventListener('abort', abort, { once: true })
+  if (event.signal.aborted) controller.abort()
   const jobId = `photo:${key}`
   const report = (status: 'running' | 'done' | 'error', step: string): void => {
     try {
-      if (!event.sender.isDestroyed()) {
-        event.sender.send('jobs:progress', {
+      for (const window of BrowserWindow.getAllWindows()) {
+        if (window.isDestroyed()) continue
+        window.webContents.send('jobs:progress', {
           jobId, group: charId, key: `photo:${playthroughId}:${file}`, status, step
         })
       }
@@ -84,87 +106,138 @@ function runPhoto(
       report('error', controller.signal.aborted ? 'Cancelled' : 'Failed')
       throw error
     } finally {
+      event.signal.removeEventListener('abort', abort)
       if (renders.get(key) === render) renders.delete(key)
     }
   })()
   return render.settled
 }
 
-/** How `ipc.ts` wraps a listener into its own `Result` envelope. */
-type Handle = <Args extends unknown[], T>(
-  channel: string,
-  listener: (event: IpcMainInvokeEvent, ...args: Args) => Promise<T> | T
-) => void
-
-/** Registers the photo channels. Called from `registerIpcHandlers` with its own `handle`. */
-export function registerPhotoIpc(handle: Handle): void {
+/** Photo's main exports, using the same arguments as its original calls. */
+export function photoInvocations(): Record<string, InvokeHandler> {
+  const handlers: Record<string, InvokeHandler> = {}
+  function handle<Args extends unknown[], T>(name: string,
+    listener: (context: InvokeContext, ...args: Args) => T): void {
+    handlers[name] = (context, ...args) => listener(context, ...args as Args)
+  }
+  registerPhotoBackup()
+  sweepAllPhotos()
+  handle('scene-photo', (event, call: ScenePhotoCall) =>
+    completeModStructured(scenePhotoRequest(call), event.signal))
+  handle('aftermath-photo', (event, call: AftermathPhotoCall) =>
+    completeModStructured(aftermathPhotoRequest(call), event.signal))
+  handle('player-look', (_event, pid: string) => readPlayerLook(pid))
+  handle('save-player-look', (_event, pid: string, look: unknown) => savePlayerLook(pid, look))
+  handle('read-portrait', (_event, pid: string) => readPlayerPortrait(pid))
+  handle('portrait-setup', playerPortraitSetup)
+  handle('portrait-lora-change', (_event, pid: string, draw: PlayerPortraitDraw) => playerPortraitLoraChange(pid, draw))
+  handle('draw-portrait', (event, pid: string, draw: PlayerPortraitDraw) =>
+    runPhoto(event, pid, '_player', 'portrait.png', options => drawPlayerPortrait(pid, draw, options)))
+  handle('store-portrait-webp', (event, pid: string, revision: string, bytes: unknown) =>
+    keepPlayerPortraitWebp(pid, revision, bytes, event.signal))
+  handle('sweep', (_event, pid: string) => { void sweepPhotos(pid).catch(error => console.warn('[photo] sweep skipped:', error)) })
+  handle('reserve-redraw', (_event, pid: string, character: Character, saved: readonly string[]) => reserveRedrawName(pid, character, saved))
+  handle('replace', (event, pid: string, charId: string, file: string, temporary: string) =>
+    runPhoto(event, pid, charId, temporary, async ({ signal }) => {
+      await replacePhoto(pid, charId, file, temporary, signal)
+      return temporary
+    }))
   registerPhotoDraft(registerImagePromptDraft)
   // Reserves the name the waiting bubble will carry into the save.
   handle(
-    'comfy:reservePhotoName',
-    (_event, playthroughId: string, character: Character, kind: string, inSave: unknown) =>
-      reservePhotoName(playthroughId, character, kind, inSave)
+    'reserve-name',
+    (_event, playthroughId: string, character: Character, inSave: unknown) =>
+      reservePhotoName(playthroughId, character, inSave)
   )
 
   // The pictures a continued semester's carried threads and feeds point at, copied across.
   handle(
-    'comfy:carryPhotos',
+    'carry',
     (_event, fromPlaythroughId: string, toPlaythroughId: string, charIds?: string[]) =>
       carryPhotos(fromPlaythroughId, toPlaythroughId, charIds)
   )
 
   // Finds a picture that landed after its waiting bubble was saved.
-  handle('comfy:photoLanded', (_event, playthroughId: string, charId: string, file: string) =>
+  handle('landed', (_event, playthroughId: string, charId: string, file: string) =>
     photoLanded(playthroughId, charId, file)
   )
 
   // A picture that just landed as PNG, read back for the renderer to encode as WebP.
-  handle('comfy:readPhoto', (_event, playthroughId: string, charId: string, file: string) =>
+  handle('read', (_event, playthroughId: string, charId: string, file: string) =>
     readPhotoBytes(playthroughId, charId, file)
   )
 
   // The WebP the renderer encoded from a picture that just landed as PNG.
   handle(
-    'comfy:storeWebpPhoto',
+    'store-webp',
     (_event, playthroughId: string, charId: string, file: string, bytes: Uint8Array) =>
       storeWebpPhoto(playthroughId, charId, file, bytes)
   )
 
   // Reads the recorded request, or rebuilds it from today's tags and settings.
   handle(
-    'comfy:photoInfo',
+    'info',
     (
       _event,
       playthroughId: string,
       character: Character,
-      friend: Character | undefined,
+      friend: readonly Character[] | Character | undefined,
       tier: string,
       scene: string,
       file: string,
-      rebuild: boolean = false
-    ) => photoInfo(playthroughId, character, friend, tier, scene, file, rebuild)
+      rebuild: boolean = false,
+      orientation?: PhotoOrientation,
+      sceneShot?: ScenePhotoShot
+    ) => photoInfo(playthroughId, character, friend, tier, scene, file, rebuild, orientation, sceneShot)
+  )
+
+  handle('import-chat-photo', (_event, playthroughId: string, charId: string, bytes: Uint8Array) =>
+    importChatPhoto(playthroughId, charId, bytes)
+  )
+
+  // Read before a redraw replaces a picture, so the player can keep one whose LoRA it would lose.
+  handle('lora-change', (_event, playthroughId: string, character: Character, file: string, companions?: Character[]) =>
+    photoLoraChange(playthroughId, character, file, companions))
+
+  handle('configuration', (_event, includeSdxl: boolean, refresh: boolean) =>
+    photoConfiguration(includeSdxl === true, refresh === true))
+  handle('save-settings', async (_event, settings: unknown) => {
+    await savePhotoSettings(settings)
+    return photoConfiguration(true)
+  })
+
+  // The effective ppm state also tells waiting frames whether a first duo can be wide.
+  handle('ppm-state', photoPpmState)
+
+  // Installs ComfyUI-ppm into the game's ComfyUI, stopped by the call's own cancellation.
+  handle('install-ppm', (event) =>
+    installComfyNodePack(PHOTO_FEATURE_ID, PPM_PACK.id, { signal: event.signal })
   )
 
   // Cancels an abandoned render, or removes a file once saved references permit it.
   handle(
-    'comfy:dropPhoto',
+    'drop',
     async (
       _event,
       playthroughId: string,
       charId: string,
       file: string,
-      options?: { cancelOnly?: boolean; replacement?: string }
+      options?: { cancelOnly?: boolean }
     ) => {
       await cancelPhoto(playthroughId, charId, file)
       if (options?.cancelOnly) return
-      if (options?.replacement) return retirePhoto(playthroughId, charId, file, options.replacement)
       return dropPhoto(playthroughId, charId, file)
     }
   )
 
+  // The shape her next photo alone is drawn in, asked before it is drawn.
+  handle('solo-orientation', (_event, character: Character, tier: string, photoPrompt: string) =>
+    soloPhotoOrientation(character, tier, photoPrompt)
+  )
+
   // One picture she texted, rendered after her words have already landed on the thread.
   handle(
-    'comfy:generatePhoto',
+    'generate',
     (
       event,
       playthroughId: string,
@@ -172,18 +245,19 @@ export function registerPhotoIpc(handle: Handle): void {
       tier: string,
       photoPrompt: string,
       file: string,
-      overrides: PhotoRenderOptions = {}
+      overrides: PhotoRenderOptions = {},
+      sceneShot?: ScenePhotoShot
     ) => {
       validatePhotoOverrides(overrides, false)
       return runPhoto(event, playthroughId, character.charId, file, (options) =>
-        generatePhoto(playthroughId, character, tier, photoPrompt, file, options, overrides)
+        generatePhoto(playthroughId, character, tier, photoPrompt, file, options, overrides, undefined, sceneShot)
       )
     }
   )
 
   // A picture of her and a friend, queued under her: it is hers, and lands in her folder.
   handle(
-    'comfy:generateDuoPhoto',
+    'generate-duo',
     (
       event,
       playthroughId: string,
@@ -209,4 +283,11 @@ export function registerPhotoIpc(handle: Handle): void {
       )
     }
   )
+  handle('generate-group', (event, pid: string, character: Character, companions: readonly Character[],
+    tier: string, scene: string, file: string, overrides: PhotoRenderOptions = {}, sceneShot?: ScenePhotoShot) => {
+    validatePhotoOverrides(overrides, true)
+    return runPhoto(event, pid, character.charId, file, options =>
+      generateGroupPhoto(pid, character, companions, tier, scene, file, options, overrides, sceneShot))
+  })
+  return handlers
 }

@@ -1,3 +1,4 @@
+import { chatClockOf, shownConversation } from '@shared/chatVisibility'
 import { messageOf } from '@shared/errors'
 import { isGameOver } from '@shared/money'
 import { LAST_SEMESTER } from '@shared/semesters'
@@ -64,7 +65,13 @@ async function fetchEndingPosts(
         secretBudget: secretBudgetNow(),
         season: game.calendar.season,
         readerGraduated: game.semesterIndex === LAST_SEMESTER,
-        posters
+        posters,
+        romance: game.romance,
+        readerPronouns: game.playerPronouns,
+        npcRelationships: game.npcRelationships,
+        people: [...game.chars, ...game.alumni].flatMap((charId) =>
+          game.characters[charId] ? [game.characters[charId]] : []
+        )
       },
       settingNow(),
       reader()
@@ -107,7 +114,7 @@ export function armEndingPosts(): void {
       character,
       info,
       charKey,
-      texted: hasTexted(game.bunnyboard.conversations[charId]),
+      texted: hasTexted(shownConversation(game.bunnyboard.conversations[charId], chatClockOf(game))),
       graduating: game.graduating.includes(charId),
       daysAfter: stamp.date - GRADUATION_DATE,
       time: stamp.time

@@ -1,6 +1,11 @@
+import { receiptsOf, shownConversation, type Receipt, shownMessages } from '@shared/chatVisibility'
+import { chatListLights, readReceipts, statusWords, subscribeHookRules, textWhileBusy, warnBeforeMeetup } from '../mods/hooks'
+import { meetupCommitmentNow } from '../stores/slotActions'
+import { charCommitmentAt } from '../stores/timetable'
 import { bunnyboardPages, updatesTabs, type UpdatesTab } from '../mods/hooks'
 import { useModsStore, useModOn } from '../stores/modsStore'
-import { INCOMING_TEXTS } from '@shared/modEntries/incoming-texts'
+import { INCOMING_TEXTS, OUTGOING_IMAGE_STORAGE_MOD } from '@shared/modEntries/incoming-texts'
+import { isWebBuild } from '../platform'
 import { ModSlot } from '../mods/ModSlot'
 import {
   Fragment,
@@ -9,6 +14,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type Dispatch,
   type JSX,
   type ReactNode,
@@ -19,31 +25,34 @@ import { AnimatePresence, motion } from 'motion/react'
 import type { PostComment } from '@shared/postComments'
 import {
   fullNameOf,
+  OUTGOING_PHOTO_DESCRIPTION_LIMIT,
+  OUTGOING_PHOTO_FILE_LIMIT,
   type Character,
   type CharInfo,
   type ChatMessage,
   type Conversation,
+  type ConversationAdvice,
   type TimeSlot
 } from '@shared/types'
-import type { NpcFriendship } from '@shared/npcRelationships'
+import type { NpcCouple, NpcFriendship } from '@shared/npcRelationships'
 import { gpaOf, gradedCourses } from '@shared/academics'
+import { pronounsOf, type ReaderPronouns } from '@shared/gender'
 import { sickInSlot } from '@shared/colds'
 import { globalSlotOf, jobDefForChat, shiftSlotOf } from '@shared/jobs'
 import { locationLabel, ROOM_LOCATION } from '@shared/locations'
 import { formatMoney } from '@shared/money'
-import { PROFILE_PICTURE_TYPES } from '@shared/profilePicture'
 import { formatTokens } from '@shared/tallies'
 import { affectionFor, emptyFlags, relationshipTagOf } from '@shared/relationship'
 import { ConfirmModal } from '../components/ConfirmModal'
 import { CheckField } from '../components/CheckField'
-import { EmojiTool, SentText, useBareMessage, useEmojiTool } from '../components/TextSpots'
+import { EmojiTool, ReceiptSentText, SentText, useBareMessage, useEmojiTool } from '../components/TextSpots'
 import { DeadNote } from '../components/DeadNote'
 import { promptEditable } from '../components/LlmFailureModal'
 import { TextField } from '../components/TextField'
 import { useModalShell } from '../components/useModalShell'
 import { yearLabel } from '@shared/classes'
 import {
-  formatChatDivider,
+  formatMessageSlot,
   formatNumericGameDate,
   formatShortGameDate,
   shiftWeekdayOf,
@@ -61,14 +70,19 @@ import { postsLocationUpdate } from '../stores/feedRolls'
 import { FEED_PAGE, isFeedContact, updatesFeed, type FeedEntry } from '../stores/feedView'
 import { awayWhereabouts, knownWhereabouts, type Whereabouts } from '../stores/whereabouts'
 import { useGameStore } from '../stores/gameStore'
-import { pickProfilePicture, removeProfilePicture } from '../stores/loop/profilePicture'
+import type { ReplayOffer } from '../stores/loop/saves'
+import { gamePictureHome } from '../stores/loop/profilePicture'
+import { useReaderPicture } from '../components/ReaderPictureArch'
 import { useSettingsStore } from '../stores/settingsStore'
 import {
   acceptFriendRequest,
+  ADVICE_ANSWERS,
+  answerAdvice,
   answerHangout,
   askVenusForGrades,
   beginHangout,
   blockedThreadHidden,
+  contactIdle,
   dismissFailedMessage,
   epilogueOf,
   failedTextingCode,
@@ -80,7 +94,8 @@ import {
   sendBossMessage,
   sendFriendRequest,
   sendMessage,
-  sendIncomingMessage
+  sendIncomingMessage,
+  sendOutgoingPhoto
 } from '../stores/textingLoop'
 import {
   charBusyNow,
@@ -119,11 +134,9 @@ import {
 import {
   BackIcon,
   BunnyMark,
-  CloseIcon,
   HeartIcon,
   LorebookIcon,
-  MapIcon,
-  PlusIcon
+  MapIcon
 } from './screenIcons'
 import { LettersFilter, lettersUrl } from '../components/LettersMark'
 import '../vu_styles/Bunnyboard.css'
@@ -138,6 +151,8 @@ export interface BunnyboardModalProps {
   onChangeSchedule: () => void
   /** Opens the part-time jobs modal, whichever face it is owed; likewise supplied. */
   onOpenJobs: () => void
+  /** Whether a contact page's Edit milestones can be used right now. */
+  milestonesOffer: ReplayOffer
 }
 
 /** The two app bots draw a mark where a person has a face; an employer keeps his emoji. */
@@ -293,7 +308,8 @@ export function BunnyboardModal({
   theme,
   scheduleChangeReady,
   onChangeSchedule,
-  onOpenJobs
+  onOpenJobs,
+  milestonesOffer
 }: BunnyboardModalProps): JSX.Element | null {
   const storedTab = useBunnyboardStore((s) => s.tab)
   useModsStore(s => s.switches)
@@ -353,7 +369,12 @@ export function BunnyboardModal({
     >
       <ModSlot slot="phoneOverlay" props={{}} />
       {contact ? (
-        <ContactPage key={contact} charId={contact} theme={theme} />
+        <ContactPage
+          key={contact}
+          charId={contact}
+          theme={theme}
+          milestonesOffer={milestonesOffer}
+        />
       ) : (
         <div className="vu-bb" role="dialog" aria-modal="true" aria-label="Bunnyboard">
           <LettersFilter id="vu-bb-letters" inkClassName="vu-bb-letters-ink" />
@@ -426,7 +447,7 @@ export function BunnyboardModal({
                     is what takes a back button out of the thread's own header. */}
                 {tab === 'chats' && (
                   <>
-                    <ChatList />
+                    <ChatList theme={theme} />
                     {viewingCharId ? (
                       <ConversationView
                         key={viewingCharId}
@@ -443,7 +464,7 @@ export function BunnyboardModal({
                 )}
                 {tab === 'friends' && <FriendsList />}
                 {tab === 'updates' && <UpdatesPages />}
-                {tab === 'profile' && <ProfilePage />}
+                {tab === 'profile' && <ProfilePage theme={theme} />}
                 {tab === 'photos' && <PhotosPage theme={theme} />}
                 {tab === 'lorebook' && <LorebookPage theme={theme} />}
                 {pages.map(({ id, Page }) => tab === id ? <Page key={id} /> : null)}
@@ -467,10 +488,11 @@ function useHiddenThreads(): (charId: string) => boolean {
   const date = useGameStore((s) => s.date)
   const time = useGameStore((s) => s.time)
   const sceneActive = useGameStore(sceneActiveOf)
+  const opened = useGameStore(s => s.chatShownThrough)
 
   return (charId) =>
     blockedThreadHidden(
-      conversations[charId],
+      shownConversation(conversations[charId], opened ?? { date, time }),
       charInfo[charId]?.flags?.blocked === true,
       date,
       time,
@@ -482,7 +504,7 @@ function useHiddenThreads(): (charId: string) => boolean {
 function previewOf(conversation: Conversation): string {
   const last = conversation.messages[conversation.messages.length - 1]
   if (!last) return ''
-  return last.sender === 'player' ? `You: ${last.text}` : last.text
+  return last.sender === 'player' ? `You: ${last.text || (last.outgoingPhoto ? 'Photo' : '')}` : last.text
 }
 
 /**
@@ -561,10 +583,13 @@ function FaceButton({
 
 /** Where the app is willing to say she is, and whether the hour has a claim on her. */
 interface Presence {
+  idle?: true
   /** A class or a shift has her — what the lamp says. */
   busy: boolean
   /** The one line beside it, which is never empty. */
   text: string
+  /** The thread header's line when a mod words it as a state first. */
+  header?: string
 }
 
 /**
@@ -576,31 +601,44 @@ function presenceOf(
   placed: Whereabouts | undefined,
   charId: string,
   date: number,
-  time: TimeSlot
+  time: TimeSlot,
+  idle = contactIdle(charId)
 ): Presence {
+  const worded = statusWords()
+  // Idle keeps the place: the lamp alone says it, and the thread header adds the word.
+  if (idle) {
+    const where = presenceOf(placed, charId, date, time, false)
+    const unplaced = where.text === 'Online'
+    return { idle: true, busy: false, text: where.text,
+      header: worded ? (unplaced ? 'Idle' : `Idle · ${where.text}`) : unplaced ? 'Idle' : `Idle — ${where.text}` }
+  }
   if (!placed || placed.source !== 'told' || placed.kind === 'unknown') {
-    return { busy: false, text: 'Online' }
+    return { busy: false, text: 'Online', ...(worded ? { header: 'Available' } : {}) }
   }
   if (placed.kind === 'away' || placed.kind === 'sick') return { busy: false, text: placed.placeLabel }
   if (placed.kind === 'class') {
     // The class's own name, not the code the map files it under: this is a sentence about her.
     const named = placed.classCode ? useGameStore.getState().classes[placed.classCode]?.name : null
-    return { busy: true, text: `In class — ${named ?? placed.classCode}` }
+    return { busy: true, text: `In class — ${named ?? placed.classCode}`,
+      ...(worded ? { header: `Busy · In ${named ?? placed.classCode} class` } : {}) }
   }
   // A shift reads as a place on the map; on a phone it is worth saying it is work.
-  if (charJobNow(charId, date, time) !== null) {
-    return { busy: true, text: `Working @ ${placed.placeLabel}` }
+  if (useGameStore.getState().interlude?.now.clock !== 'late-night' && charJobNow(charId, date, time) !== null) {
+    return { busy: true, text: `Working @ ${placed.placeLabel}`,
+      ...(worded ? { header: `Busy · Working at ${placed.placeLabel}` } : {}) }
   }
-  return { busy: false, text: `At ${placed.placeLabel}` }
+  return { busy: false, text: `At ${placed.placeLabel}`,
+    ...(worded ? { header: `Available · At ${placed.placeLabel}` } : {}) }
 }
 
 /** Whether the hour has a claim on her — a class or a shift, which is what the lamp says. */
-function BusyLed({ busy }: { busy: boolean }): JSX.Element {
-  return <span className={`vu-bb-led${busy ? ' vu-bb-led--busy' : ''}`} />
+function BusyLed({ busy, idle, label }: Pick<Presence, 'busy' | 'idle'> & { label?: string }): JSX.Element {
+  return <span className={`vu-bb-led${idle ? ' vu-bb-led--idle' : busy ? ' vu-bb-led--busy' : ''}`}
+    role={label ? 'img' : undefined} aria-label={label} />
 }
 
 /** The Chats tab's conversation list, which stands beside the open thread rather than under it. */
-function ChatList(): JSX.Element {
+function ChatList({ theme }: { theme: 'day' | 'night' }): JSX.Element {
   const bunnyboard = useGameStore((s) => s.bunnyboard)
   const characters = useGameStore((s) => s.characters)
   const date = useGameStore((s) => s.date)
@@ -611,9 +649,27 @@ function ChatList(): JSX.Element {
   const openPage = useBunnyboardStore((s) => s.openPage)
   const armed = useBunnyboardStore((s) => s.armedHangout)
   const hiddenOf = useHiddenThreads()
+  const lights = useSyncExternalStore(subscribeHookRules, chatListLights)
+  const charInfo = useGameStore((s) => s.charInfo)
+  const alumni = useGameStore((s) => s.alumni)
+  const interlude = useGameStore((s) => s.interlude)
+  const epilogue = useGameStore(epilogueOf)
+  const visitor = useGameStore((s) =>
+    isHomecomingVisit(s.calendar.season, s.date) ? s.homecomingVisitor : null
+  )
+  // One reading of the map for every row, under the same rules as the thread header's lamp.
+  const placed = lights && !epilogue && !(interlude && interlude.now.clock !== 'late-night')
+    ? new Map([...knownWhereabouts(date, time),
+        ...alumni.filter((charId) => charId !== visitor).map(awayWhereabouts)].map((row) => [row.charId, row] as const))
+    : null
 
   // Newest activity first.
+  const shownClock = useGameStore(s => s.chatShownThrough)
+  const nowDate = useGameStore(s => s.date)
+  const nowTime = useGameStore(s => s.time)
+  const clock = shownClock ?? { date: nowDate, time: nowTime }
   const conversations = Object.values(bunnyboard.conversations)
+    .map(chat => ({ ...chat, messages: [...shownMessages(chat.messages, clock)] }))
     .filter((conversation) => conversation.messages.length > 0)
     .filter((conversation) => !hiddenOf(conversation.charId))
     .sort((a, b) => {
@@ -628,6 +684,7 @@ function ChatList(): JSX.Element {
     <div className="vu-bb-side">
       <div className="vu-title vu-bb-title">
         <h2 className="vu-title-text">Chats</h2>
+        <ModSlot slot="chatsHeader" props={{ theme }} />
       </div>
 
       {conversations.length === 0 ? (
@@ -638,6 +695,10 @@ function ChatList(): JSX.Element {
             {conversations.map((conversation) => {
               const identity = chatIdentityOf(conversation.charId, characters[conversation.charId])
               if (!identity.known) return null
+              const idle = !identity.bot && contactIdle(conversation.charId)
+              const status = placed && !identity.bot && !charInfo[conversation.charId]?.flags?.blocked
+                ? presenceOf(placed.get(conversation.charId), conversation.charId, date, time, idle)
+                : null
               const last = conversation.messages[conversation.messages.length - 1]
               const on = conversation.charId === viewingCharId
               return (
@@ -676,6 +737,7 @@ function ChatList(): JSX.Element {
                       <span className="vu-bb-chat-main">
                         <span className="vu-bb-chat-top">
                           <span className="vu-bb-name">{identity.name}</span>
+                          {status && <BusyLed busy={status.busy} idle={status.idle} label={status.text} />}
                           {identity.bot && (
                             <span className="vu-bb-kind">
                               {jobDefForChat(conversation.charId) ? 'BOSS' : 'BOT'}
@@ -938,6 +1000,50 @@ function PrimaryButton({
   )
 }
 
+/**
+ * Her vent's or her question's three answers, in place of the composer: the one that does
+ * nothing backs out, the one against what she has in mind is an outline, the other is loud.
+ */
+function AdviceAnswers({
+  charId,
+  kind,
+  dead
+}: {
+  charId: string
+  kind: ConversationAdvice['kind']
+  dead: boolean
+}): JSX.Element {
+  const [loud, against, nothing] =
+    kind === 'vent' ? ([1, 0, 2] as const) : ([0, 2, 1] as const)
+  const answers = ADVICE_ANSWERS[kind]
+  return (
+    <div className="vu-bb-answers">
+      <div className="vu-bb-answers-row">
+        <CancelButton
+          id={`bb-advice-${nothing}`}
+          dead={dead}
+          onClick={() => answerAdvice(charId, nothing)}
+        >
+          {answers[nothing].label ?? answers[nothing].text}
+        </CancelButton>
+        <motion.button
+          id={`bb-advice-${against}`}
+          className="vu-btn vu-btn--outline vu-btn--panel vu-paper"
+          type="button"
+          disabled={dead}
+          {...gestures(dead, lift, press)}
+          onClick={() => answerAdvice(charId, against)}
+        >
+          {answers[against].label ?? answers[against].text}
+        </motion.button>
+        <PrimaryButton id={`bb-advice-${loud}`} dead={dead} onClick={() => answerAdvice(charId, loud)}>
+          {answers[loud].label ?? answers[loud].text}
+        </PrimaryButton>
+      </div>
+    </div>
+  )
+}
+
 /** One open conversation: history, and the input or its stand-ins. */
 function ConversationView({
   charId,
@@ -970,27 +1076,72 @@ function ConversationView({
   const [draft, setDraft] = useState('')
   const incomingOn = useModOn(INCOMING_TEXTS)
   const [incoming, setIncoming] = useState(false)
+  const photoModOn = useModOn(OUTGOING_IMAGE_STORAGE_MOD)
+  const [photo, setPhoto] = useState<string | File | null>(null)
+  const [photoError, setPhotoError] = useState('')
+  const [sendingPhoto, setSendingPhoto] = useState(false)
+  const canAttachImage = photoModOn && !isWebBuild()
+  const outgoingPhoto = incomingOn && !incoming && (typeof photo === 'string' || canAttachImage)
+    ? photo : null
+  useEffect(() => {
+    if (!incomingOn || (!canAttachImage && photo instanceof File)) {
+      setPhoto(null)
+      setPhotoError('')
+    }
+  }, [incomingOn, canAttachImage, photo])
+
+  /** Updates the draft with a supported image from the picker or clipboard. */
+  function choosePhoto(file: File): void {
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
+      setPhotoError('Choose a PNG, JPEG or WebP image.')
+      return
+    }
+    if (!file.size || file.size > OUTGOING_PHOTO_FILE_LIMIT) {
+      setPhotoError('Choose an image up to 20 MB.')
+      return
+    }
+    setPhotoError('')
+    setPhoto(file)
+  }
+  // Her written reply is still waiting to arrive, so she cannot send anything else first.
+  const replyWaiting = Boolean(conversation?.heldReply && !conversation.heldReply.opened)
   // A direction must never become an ordinary outgoing text when the mod is disabled.
   useEffect(() => {
-    if (!incomingOn && incoming) {
+    if ((!incomingOn || replyWaiting) && incoming) {
       setDraft('')
       setIncoming(false)
     }
-  }, [incomingOn, incoming])
+  }, [incomingOn, replyWaiting, incoming])
   const [scrollBox, setScrollBox] = useState<HTMLDivElement | null>(null)
 
-  const messages = conversation?.messages ?? []
+  const shownClock = useGameStore(s => s.chatShownThrough)
+  const nowDate = useGameStore(s => s.date)
+  const nowTime = useGameStore(s => s.time)
+  const messages = shownMessages(conversation?.messages ?? [], shownClock ?? { date: nowDate, time: nowTime })
+  const receipts = useSyncExternalStore(subscribeHookRules, readReceipts)
   const identity = chatIdentityOf(charId, character)
   const boss = jobDefForChat(charId)
   const bot = identity.bot
   const name = character?.firstName ?? '???'
   // No bot has a timetable.
-  const atWork = !bot && charJobNow(charId) !== null
-  const unavailable = !bot && charBusyNow(charId)
+  const interlude = useGameStore(s => s.interlude)
+  const idle = !bot && contactIdle(charId)
+  const words = pronounsOf(character)
+  const atWork = !bot && interlude?.now.clock !== 'late-night' && charJobNow(charId) !== null
+  const commitment = !bot ? charCommitmentAt(charId) : null
+  const committed = !bot && interlude?.now.clock !== 'late-night' && charBusyNow(charId)
+  // A mod can keep her box open through a class or shift; her answer then waits for her to be free.
+  const heldOpen = committed && commitment !== null && textWhileBusy({ charId, commitment })
+  const unavailable = committed && !heldOpen
   // Her reply plus the hangout classifier that reads it.
   const busy = useBunnyboardStore((s) => s.busyCharIds.includes(charId))
   // Texts written and waiting out their typing delay.
   const typing = useBunnyboardStore((s) => s.typingCharIds.includes(charId))
+  // A reply for now: nothing until the model answers, then streaming back, then its first text written.
+  const stage = useBunnyboardStore((s) => s.replyStage[charId])
+  const receiptOf = receipts
+    ? receiptsOf(conversation?.messages ?? [], messages, typing ? 'read' : stage)
+    : undefined
   // Her last turn failed and is parked on Retry.
   const failed = useBunnyboardStore((s) => s.failedCharIds.includes(charId))
   // Edit prompt stands beside Retry unless the failure is one the prompt cannot answer.
@@ -999,7 +1150,9 @@ function ConversationView({
   const [editing, setEditing] = useState(false)
   // Her ask-out, only while it is still asking: a No dismisses it, invitation still standing.
   const pendingHangout = conversation?.pendingHangout
-  const askingOut = Boolean(pendingHangout && !pendingHangout.dismissed)
+  const askingOut = Boolean(pendingHangout && !pendingHangout.dismissed && !(pendingHangout.mine && sceneActive))
+  // Her vent or her question about a crush, while it still waits on his answer.
+  const advice = conversation?.advice && !conversation.advice.answer ? conversation.advice : null
   const armedHere = armed?.charId === charId
   // Reschedule needs a real `CalendarEvent` to move and an hour already spoken for: his class,
   // his shift or another plan, which drops the button once that plan has moved off the hour.
@@ -1008,10 +1161,38 @@ function ConversationView({
     plan !== null &&
     events.some((other) => other.id !== plan.id && other.date === date && other.time === time)
   const canReschedule =
-    askingOut &&
+    askingOut && !pendingHangout?.mine &&
     plan !== null &&
     (playerClassNow() !== null || shiftNow() !== null || doubleBooked)
   const [rescheduling, setRescheduling] = useState(false)
+  const [meetupWarning, setMeetupWarning] = useState<{
+    charId: string
+    pending: NonNullable<typeof pendingHangout>
+    title: string
+    message: string
+  } | null>(null)
+
+  /** Confirms the cost of a phone meet-up before sending the answer. */
+  function acceptMeetup(): void {
+    const at = pendingHangout?.at
+    const later = at && (interlude || globalSlotOf(at.date, at.time) > globalSlotOf(date, time))
+    const commitment = !later && warnBeforeMeetup() ? meetupCommitmentNow() : null
+    if (!commitment || !pendingHangout) {
+      answerHangout(charId, true)
+      return
+    }
+    const copy = commitment.kind === 'class'
+      ? commitment.assessment
+        ? { title: `Miss your ${commitment.name} ${commitment.assessment}?`, message: `Meeting ${name} now means skipping it.` }
+        : { title: `Skip ${commitment.name}?`, message: `Meeting ${name} now means missing your class.` }
+      : {
+          title: `Miss your shift at ${commitment.employer}?`,
+          message: commitment.lastStrike
+            ? 'It would be your third strike, and you would lose the job.'
+            : `A missed shift is a strike. You have ${commitment.strikes} of ${commitment.limit}.`
+        }
+    setMeetupWarning({ charId, pending: pendingHangout, ...copy })
+  }
   // She has him blocked: readable to the end of the slot, nothing sendable.
   const blocked = useGameStore((s) => s.charInfo[charId]?.flags?.blocked === true)
   // Retrying is sending; the composer's own reasons to be shut apply, the editor's included.
@@ -1042,12 +1223,24 @@ function ConversationView({
   }, [scrollBox])
 
   // The reasons the composer is shut, shared by the field, Send and the emoji bar.
-  const composerClosed = epilogue || sceneActive || unavailable || busy || blocked
+  const composerClosed = epilogue || sceneActive || unavailable || busy || blocked || sendingPhoto
 
   function onSend(): void {
     const value = draft.trim()
-    if (!value || composerClosed) return
-    if (incoming && !incomingOn) return
+    if (composerClosed || (incoming && !incomingOn)) return
+    if (outgoingPhoto !== null) {
+      if (typeof outgoingPhoto === 'string' && !outgoingPhoto.trim()) return
+      setSendingPhoto(true)
+      setPhotoError('')
+      void sendOutgoingPhoto(charId, value, outgoingPhoto).then(() => {
+        setDraft('')
+        setPhoto(null)
+      }, (error: unknown) => {
+        setPhotoError(error instanceof Error ? error.message : 'Could not send the photo.')
+      }).finally(() => setSendingPhoto(false))
+      return
+    }
+    if (!value) return
     setDraft('')
     setIncoming(false)
     if (incoming) void sendIncomingMessage(charId, value)
@@ -1067,7 +1260,7 @@ function ConversationView({
   // A blocked thread says nothing about where she is: the map has dropped her to what he
   // remembers, and the composer under it already says she blocked him. Neither does a screen
   // set sometime after graduation, which pins nobody to an hour.
-  const status = bot || blocked || epilogue ? null : presenceOf(placed, charId, date, time)
+  const status = bot || blocked || epilogue || (interlude && interlude.now.clock !== 'late-night') ? null : presenceOf(placed, charId, date, time, idle)
 
   return (
     <div className="vu-bb-thread">
@@ -1089,8 +1282,8 @@ function ConversationView({
               {identity.subtitle}
               {status && (
                 <>
-                  <BusyLed busy={status.busy} />
-                  {status.text}
+                  <BusyLed busy={status.busy} idle={status.idle} />
+                  {status.header ?? status.text}
                 </>
               )}
             </span>
@@ -1102,21 +1295,20 @@ function ConversationView({
         {messages.map((message, index) => {
           // A divider opens the thread and repeats whenever the slot changes.
           const previous = messages[index - 1]
-          const stamp = formatChatDivider(message.date, message.time, season)
+          const stamp = formatMessageSlot(message, season)
           const divider =
-            !previous || formatChatDivider(previous.date, previous.time, season) !== stamp
+            !previous || formatMessageSlot(previous, season) !== stamp
           return (
             <Fragment key={message.id}>
               {divider && (
-                // The same two readings `formatChatDivider` is built from, glued differently:
-                // that function stays the one thing deciding where a divider goes.
+                // The date and half share the same reading as the prompt's message stamps.
                 <div className="vu-bb-divider">
-                  <span>{formatShortGameDate(message.date, season)}</span>
+                  <span>{stamp.split(', ')[0]}</span>
                   <span className="vu-bb-thread-dot">·</span>
-                  <span>{slotHalf(message.time)}</span>
+                  <span>{stamp.split(', ')[1]}</span>
                 </div>
               )}
-              <MessageBubble message={message} />
+              <MessageBubble message={message} receipt={message.sender === 'player' ? receiptOf?.get(message.id) : undefined} />
             </Fragment>
           )
         })}
@@ -1193,7 +1385,9 @@ function ConversationView({
           </div>
         ) : !epilogue && askingOut ? (
           <div className="vu-bb-answers">
-            <span className="vu-bb-answers-text">{name} wants to hang out. Are you down?</span>
+            <span className="vu-bb-answers-text">
+              {pendingHangout?.mine ? `Meet up with ${name}?` : `${name} wants to hang out. Are you down?`}
+            </span>
             <div className="vu-bb-answers-row">
               <CancelButton
                 id="bb-hangout-no"
@@ -1217,19 +1411,33 @@ function ConversationView({
               <PrimaryButton
                 id="bb-hangout-yes"
                 dead={sceneActive}
-                onClick={() => answerHangout(charId, true)}
+                onClick={acceptMeetup}
               >
                 Yes
               </PrimaryButton>
             </div>
           </div>
+        ) : !epilogue && advice ? (
+          <AdviceAnswers
+            charId={charId}
+            kind={advice.kind}
+            dead={sceneActive || busy}
+          />
         ) : (
           <Composer
             incomingAvailable={incomingOn}
+            canAttachImage={canAttachImage}
+            photo={outgoingPhoto}
+            photoError={photoError}
+            onChoosePhoto={choosePhoto}
+            onPhoto={(value) => { setPhoto(value); setPhotoError('') }}
             incoming={incoming}
+            incomingBlocked={replyWaiting}
             onIncoming={(value) => {
               setDraft('')
               setIncoming(value)
+              setPhoto(null)
+              setPhotoError('')
             }}
             closed={composerClosed}
             draft={draft}
@@ -1243,11 +1451,15 @@ function ConversationView({
                   : // Blocked outranks the other two.
                     blocked
                     ? `${name} blocked you.`
-                    : unavailable
-                      ? `${name} is ${atWork ? 'at work' : 'in class'} right now.`
-                      : busy
-                        ? `Waiting for ${name}...`
-                        : incoming ? `Describe the text ${name} sends you` : 'Message'
+                    : idle
+                      ? `${name} is away or asleep right now. ${words.They} will reply later.`
+                      : unavailable
+                        ? `${name} is ${atWork ? 'at work' : 'in class'} right now.`
+                        : heldOpen
+                          ? `${name} will reply to you when ${words.they} ${words.they === 'they' ? 'are' : 'is'} available.`
+                          : busy
+                            ? `Waiting for ${name}...`
+                            : incoming ? `Describe the text ${name} sends you` : 'Message'
             }
             onDraft={setDraft}
             onSend={onSend}
@@ -1257,6 +1469,25 @@ function ConversationView({
 
       {/* A sibling of the app's own veil, so a click in it does not reach that veil's handler. */}
       <AnimatePresence propagate>
+        {meetupWarning && meetupWarning.charId === charId && meetupWarning.pending === pendingHangout &&
+          askingOut && !sceneActive && !epilogue && (
+          <ConfirmModal
+            key="meetup-warning"
+            id="bb-meetup-warning"
+            theme={theme}
+            title={meetupWarning.title}
+            message={meetupWarning.message}
+            cancelText="Cancel"
+            confirmText="Meet anyway"
+            onCancel={() => setMeetupWarning(null)}
+            onConfirm={() => {
+              setMeetupWarning(null)
+              if (useGameStore.getState().bunnyboard.conversations[charId]?.pendingHangout === meetupWarning.pending) {
+                answerHangout(charId, true)
+              }
+            }}
+          />
+        )}
         {rescheduling && plan && (
           <RescheduleModal
             key="reschedule"
@@ -1303,7 +1534,13 @@ function ConversationView({
  */
 function Composer({
   incomingAvailable,
+  canAttachImage,
+  photo,
+  photoError,
+  onChoosePhoto,
+  onPhoto,
   incoming,
+  incomingBlocked,
   onIncoming,
   closed,
   draft,
@@ -1312,7 +1549,14 @@ function Composer({
   onSend
 }: {
   incomingAvailable: boolean
+  canAttachImage: boolean
+  photo: string | File | null
+  photoError: string
+  onChoosePhoto: (file: File) => void
+  onPhoto: (photo: string | null) => void
   incoming: boolean
+  /** Her held reply has not arrived yet. */
+  incomingBlocked: boolean
   onIncoming: (value: boolean) => void
   closed: boolean
   draft: string
@@ -1322,6 +1566,22 @@ function Composer({
   onSend: () => void
 }): JSX.Element {
   const field = useRef<HTMLTextAreaElement>(null)
+  const picker = useRef<HTMLInputElement>(null)
+  const [showPhotoOptions, setShowPhotoOptions] = useState(false)
+  const [preview, setPreview] = useState('')
+  const photosAvailable = incomingAvailable && !incoming
+  useEffect(() => {
+    if (!(photo instanceof File)) {
+      setPreview('')
+      return
+    }
+    const url = URL.createObjectURL(photo)
+    setPreview(url)
+    return () => URL.revokeObjectURL(url)
+  }, [photo])
+  useEffect(() => {
+    if (!photosAvailable || closed) setShowPhotoOptions(false)
+  }, [photosAvailable, closed])
   // A mod's emoji tool stands beside the field in place of the row of quick emoji.
   const ownTool = useEmojiTool()
   // A mod's emoji goes in at the caret, which then stands after it.
@@ -1350,12 +1610,53 @@ function Composer({
           <CheckField
             id="bb-incoming"
             label="Incoming text"
-            note="Your direction is not sent. Only her texts appear."
+            note="Your direction is not sent. Only their texts appear."
             checked={incoming}
-            disabled={closed}
+            disabled={closed || incomingBlocked}
             onChange={onIncoming}
           />
         </div>
+      )}
+      {photosAvailable && (showPhotoOptions || photo !== null) && (
+        <div className="vu-bb-photo-draft">
+          {showPhotoOptions ? (
+            <>
+              <button type="button" className="vu-btn vu-btn--quiet" disabled={closed}
+                onClick={() => { onPhoto(''); setShowPhotoOptions(false) }}>
+                Describe a photo
+              </button>
+              {canAttachImage && (
+                <button type="button" className="vu-btn vu-btn--quiet" disabled={closed}
+                  onClick={() => picker.current?.click()}>
+                  Choose an image
+                </button>
+              )}
+            </>
+          ) : typeof photo === 'string' ? (
+            <textarea className="vu-input vu-bb-photo-description" rows={2}
+              aria-label="Photo description" placeholder="What does the photo show?"
+              maxLength={OUTGOING_PHOTO_DESCRIPTION_LIMIT} value={photo} disabled={closed}
+              onChange={(e) => onPhoto(e.target.value)} />
+          ) : preview && <img className="vu-bb-photo-preview" src={preview} alt="Image to send" />}
+          {photo !== null && (
+            <button type="button" className="vu-btn vu-btn--quiet" disabled={closed}
+              onClick={() => { onPhoto(null); setShowPhotoOptions(false) }}>
+              Remove photo
+            </button>
+          )}
+        </div>
+      )}
+      {photoError && photosAvailable && <div className="vu-bb-photo-error" role="alert">{photoError}</div>}
+      {photosAvailable && canAttachImage && (
+        <input ref={picker} type="file" hidden accept="image/png,image/jpeg,image/webp"
+          onChange={(e) => {
+            const file = e.currentTarget.files?.[0]
+            e.currentTarget.value = ''
+            if (file && !closed) {
+              onChoosePhoto(file)
+              setShowPhotoOptions(false)
+            }
+          }} />
       )}
       <div className="vu-bb-compose">
         <textarea
@@ -1365,11 +1666,33 @@ function Composer({
           className="vu-input vu-bb-input vu-bb-input--multiline"
           value={draft}
           disabled={closed}
-          placeholder={placeholder}
+          placeholder={photo !== null && !closed ? 'Caption (optional)' : placeholder}
           onChange={(e) => onDraft(e.target.value)}
+          onPaste={(e) => {
+            if (!photosAvailable || !canAttachImage || closed) return
+            const file = Array.from(e.clipboardData.files).find(item => item.type.startsWith('image/'))
+            if (!file) return
+            e.preventDefault()
+            onChoosePhoto(file)
+            setShowPhotoOptions(false)
+          }}
         />
+        {photosAvailable && (
+          <button type="button" className="vu-square vu-bb-photo-tool"
+            aria-label="Photo options" aria-expanded={showPhotoOptions}
+            title={canAttachImage ? 'Photo options (paste an image in the message field)' : 'Photo options'}
+            disabled={closed} onClick={() => setShowPhotoOptions(open => !open)}>
+            <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+              strokeWidth="1.8" strokeLinejoin="round" aria-hidden="true">
+              <path d="M3 7h4l2-3h6l2 3h4v13H3z" />
+              <circle cx="12" cy="13" r="4" />
+            </svg>
+          </button>
+        )}
         {ownTool && <EmojiTool dead={closed} onPick={addEmoji} />}
-        <PrimaryButton id="bb-send" dead={closed || !draft.trim()} onClick={onSend}>
+        <PrimaryButton id="bb-send"
+          dead={closed || (typeof photo === 'string' ? !photo.trim() : photo === null && !draft.trim())}
+          onClick={onSend}>
           {incoming ? 'Generate' : 'Send'}
         </PrimaryButton>
       </div>
@@ -1396,8 +1719,19 @@ function Composer({
   )
 }
 
-/** One message bubble: the player's, the contact's, or a system line. */
-function MessageBubble({ message }: { message: ChatMessage }): JSX.Element {
+/**
+ * One message bubble: the player's, the contact's, or a system line. Kept apart from the draft
+ * above it, so typing redraws the box and not every message in the thread.
+ */
+const MessageBubble = memo(function MessageBubble({
+  message,
+  receipt
+}: {
+  message: ChatMessage
+  receipt?: Receipt
+}): JSX.Element {
+  const photo = message.outgoingPhoto
+  const imagesVisible = useModOn(OUTGOING_IMAGE_STORAGE_MOD) && !isWebBuild()
   // A message drawn bare stands with no bubble behind it, as a mod drawing sent text says.
   const bare = useBareMessage(message.text)
   if (message.sender === 'system') {
@@ -1409,24 +1743,46 @@ function MessageBubble({ message }: { message: ChatMessage }): JSX.Element {
       </div>
     )
   }
+  const hasReceipt = !bare && message.sender === 'player' && receipt !== undefined
   // What a mod attaches to the message follows its text, in a bubble of its own: a message that is
   // only an attachment draws no empty bubble.
   return (
     <>
+      {photo?.kind === 'description' && (
+        <div className="vu-bb-bubble vu-bb-bubble--mine vu-bb-photo-described">
+          <strong>Photo</strong>
+          <div>{photo.description}</div>
+        </div>
+      )}
+      {photo?.kind === 'image' && !imagesVisible && (
+        <div className="vu-bb-bubble vu-bb-bubble--mine">Photo</div>
+      )}
       {message.text && (
         <div
-          className={`vu-bb-bubble vu-bb-bubble--${message.sender === 'player' ? 'mine' : 'theirs'}${bare ? ' vu-bb-bubble--bare' : ''}`}
+          className={`vu-bb-bubble vu-bb-bubble--${message.sender === 'player' ? 'mine' : 'theirs'}${bare ? ' vu-bb-bubble--bare' : ''}${hasReceipt ? ' vu-bb-bubble--receipt' : ''}`}
         >
-          <SentText text={message.text} />
+          {hasReceipt ? <ReceiptSentText text={message.text} /> : <SentText text={message.text} />}
+          {hasReceipt && (
+            <svg
+              className={`vu-bb-receipt${receipt === 'read' ? ' vu-bb-receipt--read' : ''}`}
+              viewBox="0 0 22 14"
+              role="img"
+              aria-label={receipt === 'read' ? 'Read' : receipt === 'delivered' ? 'Delivered' : 'Sent'}
+            >
+              <path d="m7 8 4 4 9-10" />
+              {receipt !== 'sent' && <path d="m2 8 4 4 2-2.2m2-2.2 5-5.6" />}
+            </svg>
+          )}
         </div>
       )}
       <ModSlot slot="messageAttachment" props={{ message }} />
     </>
   )
-}
+})
 
 /** The Friends tab: what expires on top, then who he could ask, then who he has. */
 function FriendsList(): JSX.Element {
+  const interlude = useGameStore(s => s.interlude)
   const bunnyboard = useGameStore((s) => s.bunnyboard)
   const characters = useGameStore((s) => s.characters)
   const charInfo = useGameStore((s) => s.charInfo)
@@ -1549,7 +1905,7 @@ function FriendsList(): JSX.Element {
                   character={character}
                   info={info}
                   tag={relationshipTagOf(info.flags ?? emptyFlags(), affection)}
-                  status={presenceOf(placed.get(charId), charId, date, time)}
+                  status={interlude && interlude.now.clock !== 'late-night' ? null : presenceOf(placed.get(charId), charId, date, time)}
                   onOpen={() => openPage(charId)}
                 />
               )
@@ -1561,14 +1917,22 @@ function FriendsList(): JSX.Element {
   )
 }
 
+/** The SEX tally's other reading, by the reader's pronouns. */
+const SEX_READING: Readonly<Record<ReaderPronouns, string>> = {
+  he: 'MALE',
+  she: 'FEMALE',
+  they: 'OTHER'
+}
+
 /**
  * The Profile tab: his own card at the head of the app everybody else is listed in, the bio that
  * rides every prompt, and the semester counted up. Every reading below the bio is derived here
  * from what the save already holds rather than kept beside it.
  */
-function ProfilePage(): JSX.Element {
+function ProfilePage({ theme }: { theme: 'day' | 'night' }): JSX.Element {
   const firstName = useGameStore((s) => s.playerFirstName)
   const lastName = useGameStore((s) => s.playerLastName)
+  const pronouns = useGameStore((s) => s.playerPronouns)
   const picture = useGameStore((s) => s.profilePicture)
   const bio = useGameStore((s) => s.bio)
   const setBio = useGameStore((s) => s.setBio)
@@ -1579,6 +1943,8 @@ function ProfilePage(): JSX.Element {
   const playerSchedule = useGameStore((s) => s.playerSchedule)
   const calendar = useGameStore((s) => s.calendar)
   const date = useGameStore((s) => s.date)
+  const time = useGameStore((s) => s.time)
+  const opened = useGameStore(s => s.chatShownThrough)
   const finalsScoresShown = useGameStore((s) => s.finalsScoresShown)
   const chars = useGameStore((s) => s.chars)
   const alumni = useGameStore((s) => s.alumni)
@@ -1587,14 +1953,13 @@ function ProfilePage(): JSX.Element {
   const semesterIndex = useGameStore((s) => s.semesterIndex)
   const conversations = useGameStore((s) => s.bunnyboard.conversations)
   const lessNsfwText = useSettingsStore((s) => s.settings?.lessNsfwText === true)
-  const fileInput = useRef<HTMLInputElement>(null)
-
-  /** Hands the pick to the store, clearing the box so the same file picked twice fires twice. */
-  const pick = (file: File | undefined): void => {
-    if (fileInput.current) fileInput.current.value = ''
-    if (!file) return
-    void pickProfilePicture(file)
-  }
+  // The one place in the game a face is his own.
+  const pictureControl = useReaderPicture(
+    theme,
+    gamePictureHome(picture),
+    'bb-profile-picture-input',
+    'game'
+  )
 
   // One walk of the roster, the records and the threads for the whole grid, rather than one
   // apiece: every tile below is a count of something the save is already keeping. The girls
@@ -1619,11 +1984,11 @@ function ProfilePage(): JSX.Element {
     )
     const texts = Object.values(conversations).reduce(
       (total, conversation) =>
-        total + conversation.messages.filter((message) => message.sender === 'player').length,
+        total + shownMessages(conversation.messages, opened ?? { date, time }).filter((message) => message.sender === 'player').length,
       0
     )
     return [
-      { id: 'bb-tally-girls', label: 'GIRLS MET', value: `${met} / ${everyone.length}` },
+      { id: 'bb-tally-girls', label: 'PEOPLE MET', value: `${met} / ${everyone.length}` },
       {
         id: 'bb-tally-gpa',
         label: 'GPA',
@@ -1641,7 +2006,7 @@ function ProfilePage(): JSX.Element {
       { id: 'bb-tally-texts', label: 'TEXTS SENT', value: String(texts) },
       // A player who asked for less of it keeps the tile: the reading under it answers the
       // label's other question instead of counting.
-      { id: 'bb-tally-sex', label: 'SEX', value: lessNsfwText ? 'MALE' : String(counts.sex) },
+      { id: 'bb-tally-sex', label: 'SEX', value: lessNsfwText ? SEX_READING[pronouns] : String(counts.sex) },
       {
         id: 'bb-tally-exams',
         label: 'EXAMS ACED',
@@ -1664,12 +2029,15 @@ function ProfilePage(): JSX.Element {
     classRecords,
     classes,
     conversations,
+    time,
+    opened,
     counts,
     date,
     finalsScoresShown,
     lessNsfwText,
     calendar,
     playerSchedule,
+    pronouns,
     transcript
   ])
 
@@ -1681,42 +2049,7 @@ function ProfilePage(): JSX.Element {
 
       <div className="vu-bb-scroll">
         <div className="vu-bb-me">
-          {/* The archway is the upload control: the one place in the app a face is his own, and
-              the ✕ that clears it is its sibling, never a button inside a button. */}
-          <motion.button
-            className={`vu-arch vu-bb-me-arch${picture ? '' : ' vu-bb-me-arch--empty'}`}
-            type="button"
-            aria-label={picture ? 'Change profile picture' : 'Add a profile picture'}
-            {...gestures(false, portraitLift, quietPress)}
-            onClick={() => fileInput.current?.click()}
-          >
-            {picture ? (
-              <span className="vu-crop">
-                <img className="vu-crop-img" src={picture} alt="" />
-              </span>
-            ) : (
-              <PlusIcon size={34} />
-            )}
-          </motion.button>
-          {picture && (
-            <motion.button
-              className="vu-x"
-              type="button"
-              aria-label="Remove profile picture"
-              {...gestures(false, quietLift, quietPress)}
-              onClick={() => void removeProfilePicture()}
-            >
-              <CloseIcon />
-            </motion.button>
-          )}
-          <input
-            ref={fileInput}
-            id="bb-profile-picture-input"
-            type="file"
-            accept={PROFILE_PICTURE_TYPES.join(',')}
-            hidden
-            onChange={(event) => pick(event.target.files?.[0])}
-          />
+          {pictureControl.arch}
           <div className="vu-bb-me-main">
             <span className="vu-bb-me-name">
               {firstName} {lastName}
@@ -1741,7 +2074,7 @@ function ProfilePage(): JSX.Element {
             multiline
             rows={3}
             placeholder="Optional. Can be left blank."
-            hint={`This is put in every prompt so try to keep it short and sweet. Use third-person past tense and continue this paragraph: ${readerYearLine(firstName + ' ' + lastName, semesterIndex)} The reader is <description based on current stats>. The reader is...`}
+            hint={`This is put in every prompt so try to keep it short and sweet. Use third-person past tense and continue this paragraph: ${readerYearLine(firstName + ' ' + lastName, semesterIndex, pronouns)} The reader is <description based on current stats>. The reader is...`}
           />
         </div>
 
@@ -1760,6 +2093,10 @@ function ProfilePage(): JSX.Element {
           ))}
         </motion.div>
       </div>
+
+      {/* The crop modal and the ask its Save raises follow one another, so they share one presence
+          in wait mode and the ask never arrives over the modal still leaving. */}
+      {pictureControl.modals}
     </div>
   )
 }
@@ -1785,7 +2122,7 @@ function ContactCard({
   character: Character
   info: CharInfo
   tag: string
-  status: Presence
+  status: Presence | null
   onOpen: () => void
 }): JSX.Element {
   const version = useSpriteVersion(charId)
@@ -1808,10 +2145,10 @@ function ContactCard({
           <span className="vu-bb-card-line">
             {yearLabel(info.year)} · {info.major}
           </span>
-          <span className="vu-bb-where">
-            <BusyLed busy={status.busy} />
+          {status && <span className="vu-bb-where">
+            <BusyLed busy={status.busy} idle={status.idle} />
             {status.text}
-          </span>
+          </span>}
         </span>
         <span className="vu-bb-tag" data-tag={tagSlug(tag)}>
           {tag}
@@ -1982,17 +2319,19 @@ const FeedPost = memo(function FeedPost({
 })
 
 /**
- * The day two of them became friends, on the check-in's own row; it redraws only when the pair
- * it names does.
+ * The day two of them became friends or got together, on the check-in's own row; it redraws
+ * only when the pair it names does.
  */
-const FriendshipRow = memo(function FriendshipRow({
+const PairRow = memo(function PairRow({
   pair,
   one,
-  two
+  two,
+  dating
 }: {
-  pair: NpcFriendship
+  pair: NpcFriendship | NpcCouple
   one: Character
   two: Character
+  dating: boolean
 }): JSX.Element {
   const openPage = useBunnyboardStore.getState().openPage
   return (
@@ -2004,7 +2343,7 @@ const FriendshipRow = memo(function FriendshipRow({
         <Portrait charId={pair.b} ring size="sm" />
       </FaceButton>
       <span>
-        {one.firstName} and {two.firstName} are now friends.
+        {one.firstName} and {two.firstName} are now {dating ? 'dating' : 'friends'}.
       </span>
     </motion.div>
   )
@@ -2029,11 +2368,14 @@ const CheckInRow = memo(function CheckInRow({
 })
 
 /**
- * What a row is keyed on: the post it draws, the pair it names, the girl checking in, or the
- * day's own student.
+ * What a row is keyed on: the post it draws, the pair it names (a couple by the day too), the
+ * girl checking in, or the day's own student.
  */
 function feedRowKey(entry: FeedEntry): string {
   if (entry.kind === 'friendship') return `friends:${entry.pair.a}|${entry.pair.b}`
+  if (entry.kind === 'couple') {
+    return `couple:${entry.couple.a}|${entry.couple.b}@${entry.couple.date}`
+  }
   if (entry.kind === 'checkIn') return `checkin:${entry.charId}`
   return entry.kind === 'random' ? 'random-student' : entry.post.id
 }
@@ -2045,6 +2387,7 @@ function samePage(before: readonly FeedEntry[], now: readonly FeedEntry[]): bool
     const was = before[at]
     if (was.kind !== entry.kind) return false
     if (entry.kind === 'friendship') return was.kind === 'friendship' && was.pair === entry.pair
+    if (entry.kind === 'couple') return was.kind === 'couple' && was.couple === entry.couple
     if (entry.kind === 'checkIn') {
       return was.kind === 'checkIn' && was.charId === entry.charId && was.label === entry.label
     }
@@ -2057,7 +2400,11 @@ function samePage(before: readonly FeedEntry[], now: readonly FeedEntry[]): bool
 function rowOf(entry: FeedEntry, requestsSent: readonly string[]): JSX.Element {
   if (entry.kind === 'friendship') {
     const { pair, one, two } = entry
-    return <FriendshipRow key={feedRowKey(entry)} pair={pair} one={one} two={two} />
+    return <PairRow key={feedRowKey(entry)} pair={pair} one={one} two={two} dating={false} />
+  }
+  if (entry.kind === 'couple') {
+    const { couple, one, two } = entry
+    return <PairRow key={feedRowKey(entry)} pair={couple} one={one} two={two} dating />
   }
   if (entry.kind === 'checkIn') {
     return <CheckInRow key={feedRowKey(entry)} name={entry.name} label={entry.label} />
@@ -2172,6 +2519,7 @@ function UpdatesFeed({ head }: { head: JSX.Element }): JSX.Element {
   const charInfo = useGameStore((s) => s.charInfo)
   const feedExtras = useGameStore((s) => s.feedExtras)
   const npcFriendships = useGameStore((s) => s.npcFriendships)
+  const npcCouples = useGameStore((s) => s.npcCouples)
   const requestsSent = useGameStore((s) => s.bunnyboard.requestsSent)
   const date = useGameStore((s) => s.date)
   const time = useGameStore((s) => s.time)
@@ -2217,6 +2565,7 @@ function UpdatesFeed({ head }: { head: JSX.Element }): JSX.Element {
       characters,
       charInfo,
       npcFriendships,
+      npcCouples,
       feedExtras,
       checkIns,
       date,
@@ -2228,6 +2577,7 @@ function UpdatesFeed({ head }: { head: JSX.Element }): JSX.Element {
     characters,
     charInfo,
     npcFriendships,
+    npcCouples,
     feedExtras,
     date,
     time,

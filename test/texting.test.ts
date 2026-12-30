@@ -22,19 +22,29 @@ import {
   addPlanContacts,
   answerHangout,
   askOccasionFor,
+  classifyOwedMeetup,
+  deferredLoveAtOpening,
   rescheduleHangout,
   deliverBunnybotMessages,
   deliverSlotHangouts,
+  deliverSlotOwedReplies,
+  dropHeldRepliesForCast,
   expireHangoutInvitations,
+  expireOwnMeetups,
+  keepDeferredLove,
+  openChatSlot,
   pickOccasionAsker,
   pickSlotAskers,
+  pickSlotOwedReplies,
   pickSlotReachOut,
   resolveFriendRequests,
   sceneActiveOf,
+  sendLateText,
   sceneOnScreenOf,
   sendMessage,
   sendIncomingMessage,
   retryFailedMessage,
+  resumeHeldReplies,
   dismissFailedMessage,
   textingUnsettled,
   unblockContact
@@ -45,14 +55,238 @@ import { SPRING_BREAK_LEAVE } from '../src/renderer/prompts/springBreak'
 import { registerHangoutEntry } from '../src/renderer/stores/loop/hooks'
 import { applyLedger } from '../src/renderer/stores/sceneSanitizer'
 import { useGameStore } from '../src/renderer/stores/gameStore'
+import { registerHooks, setHookRules } from '../src/renderer/mods/hooks'
+import * as timetable from '../src/renderer/stores/timetable'
 import { useModsStore } from '../src/renderer/stores/modsStore'
 import { NO_SWITCHES, withMod } from '@shared/mods'
-import { INCOMING_TEXTS } from '@shared/modEntries/incoming-texts'
+import { INCOMING_TEXTS, OUTGOING_IMAGE_STORAGE_MOD } from '@shared/modEntries/incoming-texts'
 import { character, charactersById, charInfo, restoreApi, stubApi } from './fixtures'
 
 function conversation(over: Partial<Conversation> = {}): Conversation {
   return { charId: 'c', messages: [], unread: 0, summary: null, ...over }
 }
+
+describe('scene entry with a held text in flight', () => {
+  it('abandons the cast contact’s reply and leaves the other thread held', async () => {
+    seed()
+    registerHooks('drop-held-test', { asleepNow: () => true })
+    setHookRules({ isOn: id => id === 'drop-held-test', order: () => 0 })
+    const keep = conversation({ charId: 'elsewhere', heldReply: {
+      until: { date: 7, time: 1 }, messageIds: [], firstPlayerId: 'other'
+    } })
+    useGameStore.setState(game => ({ bunnyboard: { ...game.bunnyboard, conversations: {
+      ...game.bunnyboard.conversations, elsewhere: keep
+    } } }))
+    let finish: ((reply: Result<TextingResponse>) => void) | undefined
+    const cancelGroup = vi.fn(async () => ({ ok: true as const, data: undefined }))
+    stubApi({
+      jobs: { cancelGroup },
+      llm: {
+        onTextingDelta: () => () => {},
+        completeTexting: () => new Promise(resolve => { finish = resolve })
+      }
+    })
+    try {
+      const turn = sendMessage('a', 'A text before the scene')
+      expect(finish).toBeDefined()
+      const held = () => useGameStore.getState().bunnyboard.conversations.a
+      expect(held()?.heldReply).toBeDefined()
+      dropHeldRepliesForCast(['a'])
+      finish?.({ ok: true, data: { messages: ['Must not arrive'], blocked: true } })
+      await turn
+      expect(cancelGroup).toHaveBeenCalledWith('texting:a')
+      expect(held()?.heldReply).toBeUndefined()
+      expect(held()?.owedReply).toBeDefined()
+      expect(held()?.messages).toHaveLength(1)
+      expect(held()?.messages[0]?.readByContact).toBe(true)
+      expect(useGameStore.getState().bunnyboard.conversations.elsewhere).toBe(keep)
+    } finally {
+      restoreApi()
+      setHookRules({ isOn: () => false, order: () => 0 })
+    }
+  })
+})
+
+describe('answers owed after an in-person meeting', () => {
+  const seen = { date: 7, time: 0 } as const
+  const at = { date: 7, time: 1 } as const
+  const debt = { firstPlayerId: 'text', lastPlayerId: 'text', seenAt: seen }
+
+  function seedDebt(): void {
+    seed()
+    const game = useGameStore.getState()
+    useGameStore.setState({
+      charInfo: { a: { ...game.charInfo.a, flags: { ...emptyFlags(), gaveContactInfo: true, isLover: true } } },
+      bunnyboard: { ...game.bunnyboard, conversations: { a: conversation({
+        charId: 'a', owedReply: debt,
+        messages: [{ ...seen, id: 'text', sender: 'player', text: 'Earlier question', readByContact: true }]
+      }) } }
+    })
+  }
+
+  it('waits for a free opening apart and reaches the thread just once without a reach-out flag', async () => {
+    seedDebt()
+    const blocking = vi.spyOn(timetable, 'charUnavailableNow').mockReturnValue(true)
+    try {
+      const view = () => useGameStore.getState()
+      expect(pickSlotOwedReplies(at.date, at.time, view())).toEqual([])
+      blocking.mockReturnValue(false)
+      expect(pickSlotOwedReplies(seen.date, seen.time, view())).toEqual([])
+      expect(pickSlotOwedReplies(at.date, at.time, view()).map(choice => choice.send)).toEqual([true])
+      useGameStore.setState(at)
+      stubApi({ llm: { classifyHangout: async () => ({ ok: true, data: {
+        playerAsked: false, characterOffered: true, description: 'Coffee tomorrow', date: 8, time: 0
+      } }) } })
+      const meetup = await classifyOwedMeetup(view().characters.a, view().bunnyboard.conversations.a.messages, 'Coffee tomorrow?', at)
+      const opening = {
+        owedReplyAttempts: { a: 'text' },
+        owedReplies: [{ char: 'sarah_rose', texts: ['Coffee tomorrow?'] }],
+        ...(meetup ? { owedMeetups: { sarah_rose: meetup } } : {})
+      }
+      deliverSlotOwedReplies(opening)
+      deliverSlotOwedReplies(opening)
+      const thread = view().bunnyboard.conversations.a
+      expect(thread.owedReply).toBeUndefined()
+      expect(thread.messages.map(message => message.reachOut)).toEqual([undefined, undefined])
+      expect(thread.pendingHangout?.at).toEqual({ date: 8, time: 0 })
+      expect(view().charInfo.a.flags.blocked).toBeFalsy()
+    } finally {
+      blocking.mockRestore()
+      restoreApi()
+    }
+  })
+
+  it('cancels the old debt if the reader texts first, even with a banked opening', async () => {
+    seedDebt()
+    stubApi({ llm: {
+      onTextingDelta: () => () => {},
+      completeTexting: async () => ({ ok: true, data: { messages: [] } })
+    } })
+    try {
+      await sendMessage('a', 'New text')
+      deliverSlotOwedReplies({ owedReplyAttempts: { a: 'text' }, owedReplies: [{ char: 'sarah_rose', texts: ['Old answer'] }] })
+      const thread = useGameStore.getState().bunnyboard.conversations.a
+      expect(thread.owedReply).toBeUndefined()
+      expect(thread.messages.map(message => message.sender)).toEqual(['player', 'player'])
+    } finally {
+      restoreApi()
+    }
+  })
+})
+
+describe('held replies and other deliveries at the same opening', () => {
+  const sending = { date: 7, time: 0 as const }
+  const at = { date: 7, time: 1 as const }
+  const later = { date: 8, time: 0 as const }
+  const event: CalendarEvent = { ...at, id: 'plan', title: 'Dinner', description: 'Dinner at the union',
+    charIds: ['a'], madeOn: sending }
+  const topic = { kind: 'together' as const, about: 'other' }
+
+  it('shows one held message with the plan footer and keeps a later proposal', () => {
+    seed()
+    const game = useGameStore.getState()
+    useGameStore.setState({
+      chatShownThrough: sending,
+      charInfo: { a: { ...game.charInfo.a, flags: { ...emptyFlags(), gaveContactInfo: true } } },
+      bunnyboard: { ...game.bunnyboard, conversations: { a: conversation({
+        charId: 'a',
+        heldReply: { firstPlayerId: 'text', messageIds: ['reply'], until: at,
+          meetup: { ...later, description: 'Coffee' } },
+        messages: [
+          { ...sending, id: 'text', sender: 'player', text: 'Any plans?' },
+          { ...at, id: 'reply', sender: 'contact', text: 'Dinner and coffee tomorrow?' }
+        ]
+      }) } }
+    })
+    const live = () => useGameStore.getState()
+    const thread = () => live().bunnyboard.conversations.a
+    keepDeferredLove({ a: topic })
+    expect(deferredLoveAtOpening(at.date, at.time, live())).toEqual([])
+    expect(pickSlotAskers(at.date, at.time, { ...live(), events: [event] })).toEqual([])
+    useGameStore.setState(at)
+    openChatSlot([event])
+    expect(thread().messages.filter(message => message.sender === 'contact')).toHaveLength(1)
+    expect(thread().pendingHangout).toEqual({ description: event.description, at })
+    expect(thread().queuedMeetup?.description).toBe('Coffee')
+    expect(deferredLoveAtOpening(later.date, later.time, live())).toEqual([{ charId: 'a', ...topic }])
+  })
+
+  it('spends an answer and a deferred topic on the plan’s single reminder', () => {
+    seed()
+    const game = useGameStore.getState()
+    useGameStore.setState({
+      ...at, events: [event],
+      bunnyboard: { ...game.bunnyboard, conversations: { a: conversation({
+        charId: 'a', deferredLove: topic,
+        owedReply: { firstPlayerId: 'text', lastPlayerId: 'text', seenAt: sending }
+      }) } }
+    })
+    const opening = {
+      foldedOwedReplies: { a: 'text' }, owedReplyAttempts: { a: 'text' }, loveTexts: { sarah_rose: topic }
+    }
+    deliverSlotHangouts([{ char: 'sarah_rose', text: 'The combined answer', description: event.description }],
+      undefined, {}, {}, opening)
+    deliverSlotOwedReplies(opening)
+    const thread = useGameStore.getState().bunnyboard.conversations.a
+    expect(thread.messages.filter(message => message.sender === 'contact')).toHaveLength(1)
+    expect(thread.pendingHangout?.description).toBe(event.description)
+    expect(thread.owedReply).toBeUndefined()
+    expect(thread.deferredLove).toBeUndefined()
+  })
+})
+
+describe('later plans while the reader is Busy', () => {
+  it('skips the immediate veto for a held reply’s later proposal', async () => {
+    seed()
+    const game = useGameStore.getState()
+    useGameStore.setState({ chatShownThrough: { date: game.date, time: game.time } })
+    const hangoutCheck = vi.fn(() => false)
+    registerHooks('held-busy-test', { asleepNow: () => true, hangoutCheck })
+    setHookRules({ isOn: id => id === 'held-busy-test', order: () => 0 })
+    const classify = vi.fn(async () => ({ ok: true as const, data: {
+      playerAsked: false, characterOffered: true, description: 'Coffee tomorrow', date: 8, time: 0 as const
+    } }))
+    stubApi({ llm: { onTextingDelta: () => () => {}, classifyHangout: classify,
+      completeTexting: async () => ({ ok: true, data: { messages: ['Coffee tomorrow?'] } }) } })
+    try {
+      await sendMessage('a', 'Hello')
+      const thread = () => useGameStore.getState().bunnyboard.conversations.a
+      expect(hangoutCheck).not.toHaveBeenCalled()
+      expect(classify).toHaveBeenCalledOnce()
+      expect(thread().pendingHangout).toBeUndefined()
+      const until = thread().heldReply!.until
+      useGameStore.setState(until)
+      openChatSlot()
+      expect(thread().pendingHangout?.at).toEqual({ date: 8, time: 0 })
+    } finally {
+      restoreApi()
+      setHookRules({ isOn: () => false, order: () => 0 })
+    }
+  })
+})
+
+describe('a held reply restarted after a load', () => {
+  it('answers a late-night text from that night', async () => {
+    seed({ nameKnown: true })
+    const { resumeHeldReplies } = await import('../src/renderer/stores/textingLoop')
+    const asked = { id: 'asked', sender: 'player' as const, text: 'Breakfast tomorrow?', date: 8, time: 0 as const,
+      late: true as const, awaitingReply: true as const }
+    const chat = useGameStore.getState().bunnyboard.conversations.a
+    useGameStore.setState(state => ({ date: 8, time: 0, chatShownThrough: { date: 7, time: 1 },
+      bunnyboard: { ...state.bunnyboard, conversations: { a: { ...chat, messages: [asked],
+        heldReply: { until: { date: 8, time: 0 }, firstPlayerId: 'asked', messageIds: [], asleep: true } } } } }))
+    const complete = vi.fn(async () => ({ ok: true as const, data: { messages: ['Yes!'] } }))
+    stubApi({ llm: { onTextingDelta: () => () => {}, completeTexting: complete,
+      classifyHangout: async () => ({ ok: true, data: { playerAsked: false, characterOffered: false, description: '' } }) } })
+    try {
+      resumeHeldReplies()
+      await vi.waitFor(() => expect(complete).toHaveBeenCalled())
+      expect(JSON.stringify(complete.mock.calls[0])).toContain('It is late on')
+    } finally {
+      restoreApi()
+    }
+  })
+})
 
 describe('createTextExtractor', () => {
   it('emits each message string as it closes, across chunk boundaries', () => {
@@ -241,6 +475,34 @@ describe('expireHangoutInvitations', () => {
     expect(state.events[0]?.noShow).toEqual(['a', 'b'])
   })
 
+  // Each snub is filed in the pronouns of the one who holds it.
+  it('files the snubs a guy holds in his own pronouns', () => {
+    seedPlan()
+    useGameStore.setState({
+      characters: charactersById(
+        character({ charId: 'a' }),
+        character({ charId: 'b', firstName: 'Mina', lastName: 'Okafor', gender: 'male' })
+      ),
+      bunnyboard: {
+        ...useGameStore.getState().bunnyboard,
+        conversations: {
+          ...useGameStore.getState().bunnyboard.conversations,
+          b: { charId: 'b', messages: [], unread: 0, summary: null, turnedDown: true }
+        }
+      }
+    })
+    expireHangoutInvitations([])
+
+    const state = useGameStore.getState()
+    expect(state.charInfo.a?.memories?.map((memory) => memory.desc)).toEqual([
+      "the reader ghosted her and didn't show up for Dinner"
+    ])
+    expect(state.charInfo.b?.memories?.map((memory) => memory.desc)).toEqual([
+      "the reader ghosted him and didn't show up for Dinner",
+      'the reader turned down his request to hang out'
+    ])
+  })
+
   it('spares the attendee in the scene and still ghosts the rest', () => {
     seedPlan()
     expireHangoutInvitations(['a'])
@@ -315,6 +577,49 @@ describe('answerHangout — No', () => {
     expect(info?.memories).toEqual([
       { date: 7, type: 'disliked', desc: 'the reader ignored her text' }
     ])
+  })
+})
+
+describe('player-owned meet-ups at the boundary', () => {
+  it('records a reader text after No without settling a contact invitation', async () => {
+    seed()
+    const game = useGameStore.getState()
+    game.setPendingHangout('a', { description: 'coffee', mine: true })
+    answerHangout('a', false)
+    stubApi({ llm: {
+      onTextingDelta: () => () => {},
+      completeTexting: async () => ({ ok: true, data: { messages: [], summary: '' } }),
+      classifyHangout: async () => ({ ok: true, data: { playerAsked: false, characterOffered: false, description: '' } })
+    } })
+    try {
+      await sendMessage('a', 'How is your day going?')
+      const chat = useGameStore.getState().bunnyboard.conversations.a
+      expect(chat?.pendingHangout).toMatchObject({ mine: true, dismissed: true, followedUp: true })
+      expect(chat?.declined).toBeUndefined()
+      expect(expireOwnMeetups([])).toEqual([])
+    } finally {
+      restoreApi()
+    }
+  })
+
+  it.each([
+    { dismissed: false, followedUp: undefined, cast: [], lapses: true },
+    { dismissed: true, followedUp: undefined, cast: [], lapses: true },
+    { dismissed: true, followedUp: true as const, cast: [], lapses: false },
+    { dismissed: true, followedUp: undefined, cast: ['a'], lapses: false }
+  ])('keeps contact invitation bookkeeping separate from the own offer (%j)', ({ dismissed, followedUp, cast, lapses }) => {
+    seed()
+    const game = useGameStore.getState()
+    game.setPendingHangout('a', { description: 'coffee', mine: true, dismissed, followedUp, occasionId: 'gala' })
+    expect(expireHangoutInvitations(cast)).toEqual({ ignored: [], turnedDown: [], ignoredVents: [] })
+    expect(expireOwnMeetups(cast)).toEqual(lapses ? [{ charId: 'a', description: 'coffee' }] : [])
+    const live = useGameStore.getState()
+    expect(live.bunnyboard.conversations.a).not.toHaveProperty('pendingHangout')
+    expect(live.bunnyboard.conversations.a?.declined).toBeUndefined()
+    expect(live.bunnyboard.conversations.a?.turnedDown).toBeUndefined()
+    expect(live.charInfo.a?.ignoredInvitation).toBeFalsy()
+    expect(live.charInfo.a?.memories).toEqual([])
+    expect(live.occasionsDeclined).toEqual([])
   })
 })
 
@@ -1050,6 +1355,33 @@ describe('the blocked gates', () => {
   })
 })
 
+describe('sendLateText', () => {
+  it('sends nothing, and answers no ids, where her own reach-out would not land', () => {
+    seed({ nameKnown: true, blocked: true })
+    useGameStore.setState({ playthroughId: 'p' })
+    expect(sendLateText('a', ['last night was nice'])).toEqual([])
+
+    // Without her number either.
+    seed({ nameKnown: true })
+    useGameStore.setState({ playthroughId: 'p' })
+    expect(sendLateText('a', ['last night was nice'])).toEqual([])
+    expect(useGameStore.getState().bunnyboard.conversations.a?.messages).toHaveLength(0)
+  })
+
+  it('answers the ids of the texts it sent, in order', () => {
+    seedLover()
+    useGameStore.setState({ playthroughId: 'p' })
+    const ids = sendLateText('a', ['hey', ' ', 'you left your hoodie'], { at: { date: 6, time: 1 } })
+
+    const messages = useGameStore.getState().bunnyboard.conversations.a?.messages ?? []
+    expect(ids).toEqual(messages.map((message) => message.id))
+    expect(messages.map((message) => [message.text, message.date, message.time, message.reachOut])).toEqual([
+      ['hey', 6, 1, true],
+      ['you left your hoodie', 6, 1, undefined]
+    ])
+  })
+})
+
 describe('incoming text turns', () => {
   afterEach(() => {
     dismissFailedMessage('a')
@@ -1131,6 +1463,48 @@ describe('incoming text turns', () => {
     expect(complete.mock.calls[1][0]).toEqual(complete.mock.calls[0][0])
     expect(useGameStore.getState().bunnyboard.conversations.a.messages.every(m => m.sender === 'contact')).toBe(true)
     expect(useBunnyboardStore.getState().failedCharIds).not.toContain('a')
+  })
+
+  it('waits for a held reply before her texts can come in', async () => {
+    const { complete } = setup()
+    const chat = useGameStore.getState().bunnyboard.conversations.a
+    const heldReply = { until: { date: 8, time: 0 as const }, firstPlayerId: 'p1', messageIds: [] }
+    useGameStore.setState(state => ({ bunnyboard: { ...state.bunnyboard,
+      conversations: { ...state.bunnyboard.conversations, a: { ...chat, heldReply } } } }))
+    await sendIncomingMessage('a', 'Sarah says hello')
+    expect(complete).not.toHaveBeenCalled()
+    expect(useGameStore.getState().bunnyboard.conversations.a.messages).toEqual([])
+  })
+
+  it('resumes a held photo text with its photo', async () => {
+    const { complete } = setup()
+    const sent = { id: 'p1', sender: 'player' as const, text: '', date: 7, time: 0 as const, awaitingReply: true as const,
+      outgoingPhoto: { kind: 'description' as const, description: 'a sunset over the quad' } }
+    const chat = useGameStore.getState().bunnyboard.conversations.a
+    useGameStore.setState(state => ({ bunnyboard: { ...state.bunnyboard, conversations: { ...state.bunnyboard.conversations,
+      a: { ...chat, messages: [sent], heldReply: { until: { date: 8, time: 0 as const }, firstPlayerId: sent.id, messageIds: [] } } } } }))
+    resumeHeldReplies()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(complete.mock.calls[0][0].user).toContain('a sunset over the quad')
+  })
+
+  it('sends a held image again when her reply to it restarts before she described it', async () => {
+    const { complete } = setup()
+    useModsStore.setState({ switches: withMod(NO_SWITCHES, OUTGOING_IMAGE_STORAGE_MOD, true) })
+    useGameStore.setState({ playthroughId: 'p' })
+    const read = vi.fn(async () => ({ ok: true as const, data: 'req' }))
+    stubApi({ llm: { onTextingDelta: () => () => {}, completeTexting: complete }, mods: {
+      invokeStart: read, invokeResult: async () => ({ ok: true as const, data: new Uint8Array([1, 2, 3]) })
+    } })
+    const sent = { id: 'p1', sender: 'player' as const, text: '', date: 7, time: 0 as const, awaitingReply: true as const,
+      outgoingPhoto: { kind: 'image' as const, file: 'uploadabc_chat_001.webp' } }
+    const chat = useGameStore.getState().bunnyboard.conversations.a
+    useGameStore.setState(state => ({ bunnyboard: { ...state.bunnyboard, conversations: { ...state.bunnyboard.conversations,
+      a: { ...chat, messages: [sent], heldReply: { until: { date: 8, time: 0 as const }, firstPlayerId: sent.id, messageIds: [] } } } } }))
+    resumeHeldReplies()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(read).toHaveBeenCalledWith(OUTGOING_IMAGE_STORAGE_MOD, 'read', ['p', 'a', 'uploadabc_chat_001.webp'])
+    expect(complete.mock.calls[0][0].images).toEqual([{ mimeType: 'image/webp', data: 'AQID' }])
   })
 
   it('does nothing when disabled, blocked, or in a scene', async () => {
@@ -1301,5 +1675,38 @@ describe('textingUnsettled', () => {
       expect(textingUnsettled()).toBe(true)
     }
     useBunnyboardStore.getState().reset()
+  })
+})
+
+describe('a mod booking the reader', () => {
+  const view = () => ({ events: useGameStore.getState().events, charInfo: useGameStore.getState().charInfo, npcRelationships: {} })
+  const gala: Occasion = {
+    id: 'gala', title: 'Winter Gala', description: 'A gala in the ballroom.', startDate: 7, endDate: 7,
+    time: null, cancelsClasses: false, kind: 'campus'
+  }
+  afterEach(() => setHookRules({ isOn: () => false, order: () => 0 }))
+
+  it('a mod booking him stops the unprompted ask and the occasion, but not her reach-out or a plan\'s reminder', () => {
+    seedLover()
+    useGameStore.setState({ calendar: calendarOf('spring', [gala], {}) })
+    const rand = vi.spyOn(Math, 'random').mockReturnValue(0)
+    try {
+      // With nobody booking him, the slot is asked about as before.
+      expect(pickSlotAskers()).toEqual(['sarah_rose'])
+      expect(askOccasionFor(7, 0, view())?.id).toBe('gala')
+
+      const asked: unknown[] = []
+      setHookRules({ isOn: id => id === 'busy', order: () => 0 })
+      registerHooks('busy', { readerBooked: ctx => (asked.push(ctx), true) })
+      expect(pickSlotAskers()).toEqual([])
+      expect(askOccasionFor(7, 0, view())).toBeNull()
+      expect(asked).toContainEqual({ date: 7, time: 0 })
+      expect(pickSlotReachOut(7, 0, view(), new Set())).toBe('sarah_rose')
+
+      seedPlan()
+      expect(pickSlotAskers()).toEqual(['sarah_rose'])
+    } finally {
+      rand.mockRestore()
+    }
   })
 })

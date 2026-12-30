@@ -1,3 +1,6 @@
+import screenCompanion from './screen-companion'
+import sceneNotes from './scene-notes'
+import { photoMainEntry } from './photo-feature'
 import type { InvokeHandler } from '../mods/invoke'
 import type { RouteHandler } from '../mods/loader'
 import ghostwriter from './ghostwriter'
@@ -13,4 +16,4 @@ interface MainEntry {
  * from `./<id>` and list it here. Each synchronously returns `{ invoke?, protocols? }`.
  * Keep setup inside the function: the loader catches a throw and switches off only its mod.
  */
-export const BUILT_IN_MAIN_ENTRIES: Readonly<Record<string, () => MainEntry>> = { ghostwriter }
+export const BUILT_IN_MAIN_ENTRIES: Readonly<Record<string, () => MainEntry>> = { ghostwriter, 'photo-feature': photoMainEntry, 'scene-notes': sceneNotes, 'screen-companion': screenCompanion }

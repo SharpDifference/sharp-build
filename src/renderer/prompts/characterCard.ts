@@ -1,5 +1,6 @@
-import { SUBJECT_TAGS } from '@shared/characterRules'
-import { loveLifeBlurb } from '@shared/relationship'
+import { withoutSubjectTags } from '@shared/defaultTags'
+import { genderOf, pronounsOf } from '@shared/gender'
+import { attractionOf, loveLifeBlurb } from '@shared/relationship'
 import { hairColorOf, OUTFIT_SKIN_EXPOSURE } from '@shared/tags'
 import { traitDescription } from '@shared/traits'
 import { fullNameOf, type Character } from '@shared/types'
@@ -73,11 +74,15 @@ function campusParagraph(): string {
   return found ?? ''
 }
 
-/** The description's sections, in order, each present only where she has something to say. */
-function descriptionSections(character: Character): string[] {
+/**
+ * The description's sections, in order, each present only where she has something to say;
+ * `subject` is the subject tags the settings name for her gender.
+ */
+function descriptionSections(character: Character, subject: readonly string[]): string[] {
   const sections: string[] = []
+  const gender = genderOf(character)
 
-  const appearance = character.baseAppearance.filter((tag) => !SUBJECT_TAGS.includes(tag))
+  const appearance = withoutSubjectTags(character.baseAppearance, gender, subject)
   if (appearance.length > 0) sections.push(`Appearance: ${tagProse(appearance)}`)
 
   const outfit = wardrobeProse(character.outfit)
@@ -91,7 +96,7 @@ function descriptionSections(character: Character): string[] {
 
   if (character.backstory) sections.push(`Backstory: ${character.backstory}`)
 
-  const loveLife = loveLifeBlurb(character, { hadSex: false })
+  const loveLife = loveLifeBlurb(character, { hadSex: false }, attractionOf(character))
   if (loveLife) sections.push(`Love life: ${loveLife}`)
 
   if (character.likes.length > 0) sections.push(`Likes: ${character.likes.join(', ')}`)
@@ -126,23 +131,34 @@ function scenarioOf(): string {
   return `${campusParagraph()} {{char}} is a student there, and {{user}} is a fellow student.`
 }
 
-/** The card's `first_mes`: the two of them meeting at orientation, before anyone else arrives. */
+/**
+ * The card's `first_mes`: the two of them meeting at orientation, before anyone else arrives,
+ * the character told of as a girl or a guy.
+ */
 function firstMessageOf(character: Character): string {
+  const { noun, They } = pronounsOf(character)
   const hair = hairColorOf(character.baseAppearance)
-  const girl = hair ? `a girl with ${hair} hair` : 'a girl'
+  const who = hair ? `a ${noun} with ${hair} hair` : `a ${noun}`
   return (
     'Today is freshman orientation at Venus University. The air here is pleasantly cool, and the ' +
     'smell of blooming flowers is everywhere. You follow the instructions on your phone to find ' +
     'your orientation group. When you get there, it seems no one else has arrived except for ' +
-    `${girl}. She notices you and an awkward silence sets in between the two of you.`
+    `${who}. ${They} notices you and an awkward silence sets in between the two of you.`
   )
 }
 
-/** Builds the V2 and V3 cards a character's record fills, ready for the PNG's text chunks. */
-export function buildCharacterCard(character: Character, now: Date): { v2: CardV2; v3: CardV3 } {
+/**
+ * Builds the V2 and V3 cards a character's record fills, ready for the PNG's text chunks, her
+ * appearance without `subject`, the subject tags the settings name for her gender.
+ */
+export function buildCharacterCard(
+  character: Character,
+  now: Date,
+  subject: readonly string[]
+): { v2: CardV2; v3: CardV3 } {
   const data: CardV2Data = {
     name: fullNameOf(character),
-    description: descriptionSections(character).join('\n\n'),
+    description: descriptionSections(character, subject).join('\n\n'),
     personality: character.personality,
     scenario: scenarioOf(),
     first_mes: firstMessageOf(character),

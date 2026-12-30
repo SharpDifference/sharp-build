@@ -2,8 +2,12 @@ import { useEffect, useId, useState, type CSSProperties, type JSX } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { hashString, shownComments } from '@vx/modkit/shared'
 import { type PostCommentsProps, type PostPictureProps, noteIn } from '@vx/modkit/renderer'
+import { SCENE_READER_KEY, sceneReaderHandle } from '../../shared/photoScene'
+import { photoCompanionIds } from '../../shared/photoTypes'
+import { usePhotoCompanionInfo } from '../stores/photoPeople'
 import { photoFriendHandle } from '../../shared/photoDuo'
-import { useGameStore } from '../stores/gameStore'
+import { useFeed, useGameFacts, useNpcRelationships, useClock } from '@vx/modkit/renderer'
+import { postPhoto } from '../stores/photoRecords'
 import { usePhotosVisible } from '../stores/photoSwitchHooks'
 import { photoRedrawKey, usePhotoRedraw } from '../stores/photoRedraw'
 import { PostPhoto } from './PhotoBubble'
@@ -16,22 +20,28 @@ import '../vu_styles/PostComments.css'
 
 /** Her picture under the post's text, read off the post itself. */
 export function PhotoPostPicture({ charId, postId }: PostPictureProps): JSX.Element | null {
-  const photo = useGameStore(
-    (s) => s.charInfo[charId]?.feed?.find((post) => post.id === postId)?.photo
-  )
-  const playthroughId = useGameStore((s) => s.playthroughId)
+  const post = useFeed(charId).find(post => post.id === postId)
+  const photo = post ? postPhoto.read(post) : null
+  const playthroughId = useGameFacts().playthroughId
   const redraw = usePhotoRedraw(photoRedrawKey(playthroughId, charId, photo?.file))
-  const handle = useGameStore((s) =>
-    photoFriendHandle(s.npcRelationships, charId, photo?.with, s.charInfo)
-  )
+  const relationships = useNpcRelationships()
+  const companions = usePhotoCompanionInfo(photo)
+  const tags = photoCompanionIds(photo).flatMap((id, index) => {
+    const info = companions[index]
+    const reader = id === SCENE_READER_KEY ? photo?.sceneShot?.reader : undefined
+    const handle = reader ? sceneReaderHandle(reader.name)
+      : photoFriendHandle(relationships, charId, id, info ? { [id]: info } : {})
+    return handle ? [{ id, label: `@${handle}` }] : []
+  })
+  const tagLabels = tags.map(tag => tag.label).join(' ')
   const visible = usePhotosVisible()
   const [tagShown, setTagShown] = useState(false)
   const tagId = useId()
   useEffect(() => {
     setTagShown(false)
-  }, [charId, postId, photo?.with, photo?.file, photo?.pending, photo?.failed, handle, visible])
+  }, [charId, postId, photo?.file, photo?.pending, photo?.failed, tagLabels, visible])
   if (!photo || !visible) return null
-  const taggable = Boolean(handle && photo.file && !photo.pending && !photo.failed && redraw !== 'drawing')
+  const taggable = Boolean(tags.length && photo.file && !photo.pending && !photo.failed && redraw !== 'drawing')
   const showing = taggable && tagShown
   return (
     <div
@@ -79,14 +89,14 @@ export function PhotoPostPicture({ charId, postId }: PostPictureProps): JSX.Elem
               {showing && (
                 <motion.span
                   id={tagId}
-                  className="vu-bb-photo-tag"
+                  className="vu-bb-photo-tag-row"
                   role="status"
                   variants={noteIn}
                   initial="hidden"
                   animate="shown"
                   exit="gone"
                 >
-                  @{handle}
+                  {tags.map(tag => <span key={tag.id} className="vu-bb-photo-tag">{tag.label}</span>)}
                 </motion.span>
               )}
             </AnimatePresence>
@@ -108,8 +118,7 @@ export function PhotoPostPicture({ charId, postId }: PostPictureProps): JSX.Elem
  * every time she comments without anything being stored about her.
  */
 export function PhotoComments({ comments }: PostCommentsProps): JSX.Element | null {
-  const date = useGameStore((s) => s.date)
-  const time = useGameStore((s) => s.time)
+  const { date = 0, time = 0 } = useClock() ?? {}
   const visible = usePhotosVisible()
   const said = shownComments(comments, date, time)
   // The mod's comments, hidden with the rest of it while it is off unless the player keeps them.

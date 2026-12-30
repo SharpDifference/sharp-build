@@ -10,7 +10,7 @@ export type ProviderApi = 'gemini' | 'openai'
 export const THINKING_LEVELS = ['minimal', 'low', 'medium', 'high'] as const
 export type ThinkingLevel = (typeof THINKING_LEVELS)[number]
 
-function isThinkingLevel(value: unknown): value is ThinkingLevel {
+export function isThinkingLevel(value: unknown): value is ThinkingLevel {
   return THINKING_LEVELS.includes(value as ThinkingLevel)
 }
 
@@ -20,6 +20,48 @@ export const THINKING_LEVEL_LABELS: Record<ThinkingLevel, string> = {
   low: 'Low',
   medium: 'Medium',
   high: 'High'
+}
+
+/** The groups of calls the player sets a level for, most important first, as Settings lists them. */
+export const THINKING_ROWS = [
+  'scenes',
+  'ledger',
+  'intros',
+  'texts',
+  'classifiers',
+  'characters',
+  'newGame'
+] as const
+export type ThinkingRow = (typeof THINKING_ROWS)[number]
+
+/** Type guard for a row read off a hand-editable record. */
+export function isThinkingRow(value: unknown): value is ThinkingRow {
+  return THINKING_ROWS.includes(value as ThinkingRow)
+}
+
+/** The rows stored beside the provider's own level, which is the Scenes row. */
+export type ThinkingRowLevels = Partial<Record<Exclude<ThinkingRow, 'scenes'>, ThinkingLevel>>
+
+/** Shown over each row's select. */
+export const THINKING_ROW_LABELS: Record<ThinkingRow, string> = {
+  scenes: 'Scenes',
+  ledger: 'Ledger',
+  intros: 'Intros',
+  texts: 'Texts',
+  classifiers: 'Classifiers',
+  characters: 'Character creation',
+  newGame: 'New game setup'
+}
+
+/** What a row reads as while nothing is stored for it. */
+export const THINKING_ROW_DEFAULTS: Record<ThinkingRow, ThinkingLevel> = {
+  scenes: 'low',
+  ledger: 'medium',
+  intros: 'low',
+  texts: 'low',
+  classifiers: 'low',
+  characters: 'medium',
+  newGame: 'medium'
 }
 
 /** Which inference queue serves a request, in the order Settings lists them, the default first. */
@@ -94,6 +136,8 @@ export interface ProviderConfig {
   serviceTiers: readonly ServiceTier[]
   /** Where to get a key; the custom endpoint has no one place. */
   keyUrl?: string
+  /** Whether a call carries its cacheKey as `prompt_cache_key`, a field a server that does not know it may refuse. */
+  promptCacheKey?: boolean
 }
 
 /**
@@ -283,6 +327,9 @@ export function providerFor(apiProvider: ProviderApi): ProviderConfig {
   return PROVIDERS[apiProvider] ?? PROVIDERS.gemini
 }
 
+/** The hosts known to take `prompt_cache_key`, keeping the calls that share one on one cache. */
+const PROMPT_CACHE_KEY_HOSTS = ['https://api.openai.com', 'https://openrouter.ai']
+
 /**
  * The provider a call runs against: the table entry, with the custom endpoint's root taken
  * off the settings. `providerFor` is what Settings reads; this is what the transports read.
@@ -290,7 +337,12 @@ export function providerFor(apiProvider: ProviderApi): ProviderConfig {
 export function providerToRun(settings: Settings): ProviderConfig {
   const provider = providerFor(settings.apiProvider)
   if (provider.api !== 'openai') return provider
-  return { ...provider, baseUrl: normalizeEndpoint(settings.endpointUrl ?? '') }
+  const baseUrl = normalizeEndpoint(settings.endpointUrl ?? '')
+  return {
+    ...provider,
+    baseUrl,
+    promptCacheKey: PROMPT_CACHE_KEY_HOSTS.some((host) => sameEndpointHost(baseUrl, host))
+  }
 }
 
 /** A provider's default model — the one it names, or its first entry; any id off an empty table. */
@@ -319,50 +371,76 @@ export function modelFor(apiProvider: ProviderApi, modelId: string): ModelConfig
 
 /**
  * Resolves a stored thinking level against the model that will run, falling back to its default
- * the way `modelFor` falls back to the provider's. An optional `floor` raises the result to the
- * lowest accepted level at or above it, or leaves it if the model accepts none such.
+ * the way `modelFor` falls back to the provider's.
  */
 export function thinkingLevelFor(
   apiProvider: ProviderApi,
   modelId: string,
-  stored: string,
-  floor?: ThinkingLevel
+  stored: string
 ): ThinkingLevel {
   const model = modelFor(apiProvider, modelId)
-  const resolved = isThinkingLevel(stored) && model.thinkingLevels.includes(stored)
+  return isThinkingLevel(stored) && model.thinkingLevels.includes(stored)
     ? stored
     : model.defaultThinkingLevel
-  return raiseTo(resolved, floor, model.thinkingLevels)
 }
 
 /**
- * `level` raised to the lowest of `accepted` at or above `floor`, or left where it is when it
- * already clears the floor, there is no floor, or nothing accepted clears it.
+ * One row's level as `provider` stores it, unresolved: the Scenes row is the provider's own
+ * level — Gemini's `thinkingLevel`, a custom endpoint's `reasoningEffort` — and every other row
+ * is read off that provider's record, any row with nothing stored reading as its default.
  */
-export function raiseTo(
-  level: ThinkingLevel,
-  floor: ThinkingLevel | undefined,
-  accepted: readonly ThinkingLevel[]
-): ThinkingLevel {
-  if (!floor) return level
-  const floorIndex = THINKING_LEVELS.indexOf(floor)
-  if (THINKING_LEVELS.indexOf(level) >= floorIndex) return level
-  return THINKING_LEVELS.slice(floorIndex).find((candidate) => accepted.includes(candidate)) ?? level
+export function storedLevelFor(
+  settings: Partial<
+    Pick<Settings, 'thinkingLevel' | 'thinkingLevels' | 'reasoningEffort' | 'reasoningEfforts'>
+  >,
+  provider: ProviderApi,
+  row: ThinkingRow
+): string {
+  const custom = provider === 'openai'
+  const stored =
+    row === 'scenes'
+      ? custom
+        ? settings.reasoningEffort
+        : settings.thinkingLevel
+      : (custom ? settings.reasoningEfforts : settings.thinkingLevels)?.[row]
+  return stored ?? THINKING_ROW_DEFAULTS[row]
+}
+
+/** Every row resolved against `modelId` on `provider`, as Settings shows them. */
+export function thinkingRowsFor(
+  settings: Parameters<typeof storedLevelFor>[0],
+  provider: ProviderApi,
+  modelId: string
+): Record<ThinkingRow, ThinkingLevel> {
+  return Object.fromEntries(
+    THINKING_ROWS.map((row) => [
+      row,
+      thinkingLevelFor(provider, modelId, storedLevelFor(settings, provider, row))
+    ])
+  ) as Record<ThinkingRow, ThinkingLevel>
 }
 
 /**
- * The level a call names. Gemini reads its own setting, a custom endpoint the reasoning effort
- * beside it — an absent one reading as minimal — and either is resolved against the model that
- * will run, with a floor raising it.
+ * The level a call names, resolved against the model that will run: its row as the active
+ * provider stores it, or the level itself for a call that always runs at one.
  */
 export function reasoningToSend(
   settings: Settings,
   modelId: string,
+  thinking: ThinkingRow | ThinkingLevel = 'scenes',
   floor?: ThinkingLevel
 ): ThinkingLevel {
-  const stored =
-    settings.apiProvider === 'openai' ? (settings.reasoningEffort ?? '') : settings.thinkingLevel
-  return thinkingLevelFor(settings.apiProvider, modelId, stored, floor)
+  const stored = isThinkingRow(thinking)
+    ? storedLevelFor(settings, settings.apiProvider, thinking)
+    : thinking
+  const level = thinkingLevelFor(settings.apiProvider, modelId, stored)
+  if (!floor || THINKING_LEVELS.indexOf(level) >= THINKING_LEVELS.indexOf(floor)) return level
+  const accepted = modelFor(settings.apiProvider, modelId).thinkingLevels
+  return (
+    THINKING_LEVELS.slice(THINKING_LEVELS.indexOf(floor)).find((candidate) =>
+      accepted.includes(candidate)
+    ) ?? level
+  )
 }
 
 /**

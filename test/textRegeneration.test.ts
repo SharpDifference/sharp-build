@@ -69,6 +69,12 @@ describe('whole reply rules', () => {
       { ...answer, messages: [''] }, { ...answer, summary: '' },
       { ...answer, messages: Array(13).fill('x') }]) expect(() => checkedTextReplacement(bad)).toThrow()
   })
+  it('cannot replace an answer still held for later', () => {
+    useGameStore.setState(state => ({ bunnyboard: { ...state.bunnyboard, conversations: {
+      a: { ...read(), heldReply: { until: { date: 8, time: 0 }, firstPlayerId: 'sent', messageIds: ['old-0'], asleep: true } }
+    } } }))
+    expect(textRegenerationTarget('a')).toBeNull()
+  })
   it('switching off hides the command without discarding saved checkpoint data', () => {
     useModsStore.setState({ switches: { on: { [TEXT_REGENERATION_MOD]: false }, options: {} } })
     expect(textRegenerationTarget('a')).toBeNull()

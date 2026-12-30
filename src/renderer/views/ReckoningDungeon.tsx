@@ -7,8 +7,7 @@ import { THE_UNSPOKEN,RECKONING_DUNGEONS,DUNGEON_WARN_REPLIES,DUNGEON_MAX_REPLIE
 import { aspectOf } from '@shared/echo'
 import { ECHO_BREAKTHROUGH_ABILITIES } from '@shared/echoBreakthrough'
 import { useGameStore } from '../stores/gameStore'
-import { useModOn,useModOption } from '@vx/modkit/renderer'
-import { spriteUrl,useSpriteVersion } from '../stores/characterStore'
+import { spriteUrl, useModOn, useModOption, useSpriteVersion } from '@vx/modkit/renderer'
 import { useAudioStore } from '../stores/audioStore'
 import { dungeonOutcomeText,dungeonVisible,dungeonVisitAllowed,dungeonEntryAllowed,enterReckoningDungeon,leaveReckoningDungeon,talkInReckoningDungeon,openDungeonConversation,useDungeonInsight,useDungeonRequest } from '../stores/reckoningDungeon'
 import { useModalShell } from '@vx/modkit/renderer'
@@ -25,8 +24,8 @@ export function ReckoningDungeonMapPin({onEnter,canTravel}:{onEnter:()=>void;can
  const place=RECKONING_DUNGEONS[d.aspect]
  const enter=async():Promise<void>=>{try{setError('');await enterReckoningDungeon();onEnter()}catch(e){setError(e instanceof Error?e.message:'Could not enter.')}}
  return <div className="vu-dungeon-pin" role="region" aria-label="The Unspoken entrance">
-  <span aria-hidden="true">◇</span><section><small>{aspectOf(d.aspect).name} · {place.name}</small><strong>{THE_UNSPOKEN.name}</strong><p>{THE_UNSPOKEN.landmark} · {d.context.name} · Follow her voice inward</p></section><div className="vu-dungeon-map-action">
-  <button className="vu-btn vu-btn--primary vu-paper" type="button" disabled={busy||!canTravel||!dungeonEntryAllowed(game)} onClick={()=>void enter()}>{busy?'Entering…':game.time!==1?'Follow after dark':d.needsSpirit&&(game.exBreakthrough.meters[d.charId]??0)<100?'Needs 100 spirit':!canTravel||!dungeonEntryAllowed(game)?'Finish the current scene':d.needsSpirit?'Follow her voice · 100 spirit':'Follow her voice'}</button>
+  <span aria-hidden="true">◇</span><section><small>{aspectOf(d.aspect).name} · {place.name}</small><strong>{THE_UNSPOKEN.name}</strong><p>{THE_UNSPOKEN.landmark} · {d.context.name} · Follow their voice inward</p></section><div className="vu-dungeon-map-action">
+  <button className="vu-btn vu-btn--primary vu-paper" type="button" disabled={busy||!canTravel||!dungeonEntryAllowed(game)} onClick={()=>void enter()}>{busy?'Entering…':game.time!==1?'Follow after dark':d.needsSpirit&&(game.exBreakthrough.meters[d.charId]??0)<100?'Needs 100 spirit':!canTravel||!dungeonEntryAllowed(game)?'Finish the current scene':d.needsSpirit?'Follow their voice · 100 spirit':'Follow their voice'}</button>
   {error&&<p role="alert">{error}</p>}</div>
  </div>
 }
@@ -85,20 +84,20 @@ function DungeonVisit({onOptions,covered}: DungeonOptions):JSX.Element|null {
    {farewell?<><div className="vu-dungeon-lines"><p>{dungeonOutcomeText(d)}</p></div><div className="vu-dungeon-actions"><small>Private encounter · no conversation saved</small><button type="button" className="vu-btn vu-btn--outline vu-paper" disabled={busy} onClick={close}>Open your eyes</button></div></>:
     active?<><p>Your questions are paused. Talk and your aspect hint are no longer available for this attempt.</p><div className="vu-dungeon-actions"><button className="vu-btn vu-btn--primary vu-paper" disabled={busy||!enabled} onClick={()=>setReflection(true)}>Resume the questions</button><button className="vu-btn vu-btn--outline vu-paper" disabled={busy} onClick={close}>Open your eyes</button></div></>:
     panel==='choices'?<>
-     <div className="vu-dungeon-choice-heading"><strong>What will you do?</strong><small>Listen beneath her words.</small></div>
-     {warn&&<p className="vu-dungeon-warning" role="alert">Her patience is gone. One more reply will end this attempt.</p>}
+     <div className="vu-dungeon-choice-heading"><strong>What will you do?</strong><small>Listen beneath their words.</small></div>
+     {warn&&<p className="vu-dungeon-warning" role="alert">Their patience is gone. One more reply will end this attempt.</p>}
      <div className="vu-dungeon-choices">
       <button className="vu-btn vu-paper vu-dungeon-choice" disabled={busy||!enabled} onClick={openTalk}><ChoiceIcon kind="talk"/><span><b>Talk</b><small>{Math.max(0,DUNGEON_MAX_REPLIES-1-d.replies)} replies remaining · listen for a clue</small></span></button>
-      <button className="vu-btn vu-paper vu-dungeon-choice vu-dungeon-choice--primary" disabled={busy||!enabled||preparing} onClick={()=>prep.status==='error'?retryReckoningPreparation(id):setReflection(true)}><ChoiceIcon kind="silence"/><span><b>{preparing?'Listening for her thoughts…':prep.status==='error'?'Retry preparing questions':'Break through the silence'}</b><small>No going back · Talk and your hint end here</small></span></button>
+      <button className="vu-btn vu-paper vu-dungeon-choice vu-dungeon-choice--primary" disabled={busy||!enabled||preparing} onClick={()=>prep.status==='error'?retryReckoningPreparation(id):setReflection(true)}><ChoiceIcon kind="silence"/><span><b>{preparing?'Listening for their thoughts…':prep.status==='error'?'Retry preparing questions':'Break through the silence'}</b><small>No going back · Talk and your hint end here</small></span></button>
       <button className="vu-btn vu-paper vu-dungeon-choice" disabled={busy||!enabled||!d.insight&&(!echoOn||!ability)} onClick={openInsight}><ChoiceIcon kind="aspect"/><span><b>{ability?.name??'Your aspect'}</b><small>{d.insight?'Hint used · read it again':!echoOn||!ability?'Requires your Echo':'Your aspect · one hint for this connection'}</small></span></button>
       <button className="vu-btn vu-paper vu-dungeon-choice vu-dungeon-choice--exit" disabled={busy} onClick={close}><ChoiceIcon kind="leave"/><span><b>Open your eyes</b><small>Return to the world</small></span></button>
      </div>
     </>:panel==='talk'?<>
      <div className="vu-dungeon-talk-heading"><strong>{d.context.name} · Unheard Soul</strong><small>{Math.max(0,3-d.replies)} replies remaining</small></div>
      {warn&&<p className="vu-dungeon-warning" role="alert">One more reply will end this attempt. Return to the choices to begin the questions.</p>}
-     <div className="vu-dungeon-lines" aria-live="polite"><p>{spoken??(busy?'She turns toward you…':'Let her speak first.')}</p></div>
-     {spoken?<form onSubmit={e=>{e.preventDefault();void act(()=>talkInReckoningDungeon(reply))}}><label htmlFor="dungeon-reply">Your reply</label><div><textarea id="dungeon-reply" value={reply} onChange={e=>setReply(e.target.value)} maxLength={1500} rows={2} disabled={busy||!enabled}/><button className="vu-btn vu-btn--primary vu-paper" disabled={busy||!enabled||!reply.trim()} type="submit">{busy?'Listening…':'Reply'}</button></div></form>:!busy&&<button className="vu-btn vu-btn--outline vu-paper" disabled={!enabled} onClick={openTalk}>Let her speak</button>}
-     <div className="vu-dungeon-actions"><button className="vu-btn vu-btn--outline vu-paper" disabled={busy} onClick={()=>{setPanel('choices');setError('')}}>Back to choices</button><small>Listen for the fear behind her words.</small></div>
+     <div className="vu-dungeon-lines" aria-live="polite"><p>{spoken??(busy?'They turn toward you…':'Let them speak first.')}</p></div>
+     {spoken?<form onSubmit={e=>{e.preventDefault();void act(()=>talkInReckoningDungeon(reply))}}><label htmlFor="dungeon-reply">Your reply</label><div><textarea id="dungeon-reply" value={reply} onChange={e=>setReply(e.target.value)} maxLength={1500} rows={2} disabled={busy||!enabled}/><button className="vu-btn vu-btn--primary vu-paper" disabled={busy||!enabled||!reply.trim()} type="submit">{busy?'Listening…':'Reply'}</button></div></form>:!busy&&<button className="vu-btn vu-btn--outline vu-paper" disabled={!enabled} onClick={openTalk}>Let them speak</button>}
+     <div className="vu-dungeon-actions"><button className="vu-btn vu-btn--outline vu-paper" disabled={busy} onClick={()=>{setPanel('choices');setError('')}}>Back to choices</button><small>Listen for the fear behind their words.</small></div>
     </>:<>
      <div className="vu-dungeon-talk-heading"><strong>{ability?.name??'Your aspect'}</strong><small>{abilityAspect?aspectOf(abilityAspect).name:''} · one hint</small></div>
      <div className="vu-dungeon-lines" aria-live="polite"><p>{d.insight?.text??(busy?'Your Echo stirs. A different perspective begins to take shape…':'The hint has not been used.')}</p></div>

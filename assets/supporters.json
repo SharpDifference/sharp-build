@@ -2,13 +2,16 @@
   "donors": [
     "ElPapaDon",
     "thatmaestroguy",
-    "Elitetaco",
     "sav",
+    "Elitetaco",
+    "Evigan",
     "Seviy",
     "Supahslm",
     "Stridley",
-    "Evigan",
     "Elric",
+    "aigh0st",
+    "cesil99",
+    "cgrd",
     "Donka",
     "0hrichi",
     "NihilBaxter",
@@ -23,11 +26,26 @@
     "newlife1999",
     "Evigan",
     "Stridley",
-    "dfshawke"
+    "dfshawke",
+    "aigh0st",
+    "Megumint",
+    "Dogpuncher"
   ],
   "handles": [
     {
       "name": "0hrichi",
+      "marbles": 4
+    },
+    {
+      "name": "aigh0st",
+      "marbles": 4
+    },
+    {
+      "name": "cesil99",
+      "marbles": 4
+    },
+    {
+      "name": "cgrd",
       "marbles": 4
     },
     {
@@ -36,6 +54,10 @@
     },
     {
       "name": "dfshawke",
+      "marbles": 2
+    },
+    {
+      "name": "Dogpuncher",
       "marbles": 2
     },
     {
@@ -80,7 +102,7 @@
     },
     {
       "name": "sav",
-      "marbles": 5
+      "marbles": 6
     },
     {
       "name": "SenpaiDaddy890",

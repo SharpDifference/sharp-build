@@ -4,6 +4,7 @@ import { AnimatePresence, motion } from 'motion/react'
 import { kindSentenceOf } from '@shared/academics'
 import { FINAL_DATE, TIME_SLOTS } from '@shared/classes'
 import { jobDefOf, shiftSlotOf, WEEK_COLUMNS, WEEK_DAY_HEADERS } from '@shared/jobs'
+import { namedReader } from '@shared/readerVoice'
 import type { GameReplays } from '@shared/replays'
 import {
   semesterCalendarOf,
@@ -31,6 +32,7 @@ import { profileUrl, useSpriteVersion } from '../stores/characterStore'
 import { useGameStore } from '../stores/gameStore'
 import { earlierSemesters, keptReplayIds } from '../stores/loop/replay'
 import type { ReplayOffer } from '../stores/loop/saves'
+import { offerNoteOf } from '../stores/gameLoop'
 import { dayOfMonth, gridCellsOf, monthIndexOf, monthName, monthsOf } from './calendarMonths'
 import type { ScreenTheme } from './clockTheme'
 import {
@@ -276,7 +278,8 @@ export function CalendarModal({
   onDeleteReplay,
   onClose
 }: CalendarModalProps): JSX.Element | null {
-  const today = useGameStore((s) => s.date)
+  // A held late night still belongs to the day it follows, though the clock already reads the morning.
+  const today = useGameStore((s) => s.interlude?.now.clock === 'late-night' ? s.interlude.now.from.date : s.date)
   const semesterIndex = useGameStore((s) => s.semesterIndex)
   const playerSchedule = useGameStore((s) => s.playerSchedule)
   const classes = useGameStore((s) => s.classes)
@@ -284,6 +287,7 @@ export function CalendarModal({
   const chars = useGameStore((s) => s.chars)
   const charInfo = useGameStore((s) => s.charInfo)
   const history = useGameStore((s) => s.history)
+  const readerName = useGameStore((s) => s.playerFirstName)
   const replays = useGameStore((s) => s.replays)
   const characters = useGameStore((s) => s.characters)
   const events = useGameStore((s) => s.events)
@@ -489,13 +493,14 @@ export function CalendarModal({
   function halfOf(time: TimeSlot): JSX.Element {
     const timed = occasionsFor(selected, day).filter((occasion) => occasion.time === time)
 
-    // A day already played reads back what happened in that slot, and offers it again where a
-    // replay of it is kept.
+    // A day already played reads back what happened in that slot, the reader by his name, and
+    // offers it again where a replay of it is kept.
     if (selected < todayOn(day)) {
+      const recap = day.history[selected]?.[time]
       return (
         <>
           {timed.map(occasionCard)}
-          <Quiet>{day.history[selected]?.[time] ?? 'Nothing recorded.'}</Quiet>
+          <Quiet>{recap === undefined ? 'Nothing recorded.' : namedReader(recap, readerName)}</Quiet>
           {replayRow(time)}
         </>
       )
@@ -547,12 +552,7 @@ export function CalendarModal({
   function replayRow(time: TimeSlot): JSX.Element | null {
     const id = day.replays[selected]?.[time]
     if (!id || !kept?.has(id)) return null
-    const note =
-      replayOffer === 'scene'
-        ? 'Unavailable in scenes'
-        : replayOffer === 'waiting'
-          ? 'Waiting for LLM response'
-          : null
+    const note = offerNoteOf(replayOffer)
     const dead = note !== null
     return (
       <motion.div className="vu-cal-replay" variants={slideInQuick}>

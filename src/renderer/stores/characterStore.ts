@@ -1,11 +1,20 @@
 import { generatedCharacterTraits } from '@shared/traits'
 import { create } from 'zustand'
+import { poseKeysFor } from '@shared/assetRules'
 import { bytesToBase64 } from '@shared/base64'
 import { profileRel, roomRel, spriteRel } from '@shared/characterFiles'
 import { blankSheet, isWritten, withCharacterLora } from '@shared/characterRules'
-import { customCgAfterEdit, withCustomCg, withoutCustomCg } from '@shared/customCgs'
+import type { DrawnLora } from '@shared/comfyModels'
+import { defaultTagsOf, subjectTagsOf, type DefaultTags } from '@shared/defaultTags'
+import {
+  customCgAfterEdit,
+  withCustomCg,
+  withoutCustomCg,
+  type CustomCgPatch
+} from '@shared/customCgs'
 import { EMOTIONS } from '@shared/emotions'
 import { appError, isAppError, messageOf, toAppError } from '@shared/errors'
+import { genderOf } from '@shared/gender'
 import { cardFileName, spritePackFileName } from '@shared/sillyTavern'
 import type { PromptEdit } from '@shared/imagePrompt'
 import {
@@ -26,7 +35,8 @@ import {
   isCustomCgSlot,
   isPosition,
   isStockPosition,
-  STOCK_POSITIONS
+  STOCK_POSITIONS,
+  stockCgsFor
 } from '@shared/positions'
 import { withRegenEdit } from '@shared/regenTags'
 import type {
@@ -41,14 +51,15 @@ import type {
   CustomOutfitSlot,
   Emotion,
   ExpressionTarget,
+  Gender,
   GenerateOptions,
-  HandFixResult,
   OutfitSet,
   Position,
   ProfileCrop,
   ProfileCropInfo,
   ReferenceImage,
   RegenTarget,
+  RegionFixResult,
   RenderTarget,
   Result,
   SeededSet,
@@ -68,7 +79,7 @@ import {
   type CharacterDraft
 } from '../prompts/characterPrompt'
 import { SEED_WORD_BAG, SEED_WORDS } from '../prompts/seedWords'
-import { poseKeysOf, useAssetStore } from './assetStore'
+import { useAssetStore } from './assetStore'
 import { useGrabBagStore } from './grabBagStore'
 import { useJobStore } from './jobStore'
 import { imageUrl } from './imageUrl'
@@ -169,6 +180,13 @@ function positionOfTarget(target: RenderTarget): Position | undefined {
   if (!isCgTarget(target)) return undefined
   const position = target.slice(3)
   return isPosition(position) ? position : undefined
+}
+
+/** True for the stock CG set or one of its eight CGs. */
+function isStockCgTarget(target: RenderTarget): boolean {
+  if (target === 'cgs') return true
+  const position = positionOfTarget(target)
+  return position !== undefined && isStockPosition(position)
 }
 
 /** The sprite an {@link ExpressionTarget} names, or `undefined` for any other target. */
@@ -289,24 +307,26 @@ interface CharacterStoreState {
    * returns the records as written.
    */
   saveVoices: (roster: Character[], pitches: Record<string, number>) => Promise<Character[]>
-  /** Runs the whole Generate modal pipeline for a new character. */
+  /** Runs the whole Generate modal pipeline for a new character of `gender`. */
   generate: (
     firstName: string,
     lastName: string,
     prompt: string,
+    gender: Gender,
     namesAreSuggestions?: boolean,
     options?: GenerateOptions,
     reference?: ReferenceImage,
     lora?: CharacterLoraBrief
   ) => Promise<void>
   /**
-   * Creates a character straight from the New Character modal's fields, with no LLM call:
-   * her sheet is the player's own words, and her LoRA's, ready to fill in by hand.
+   * Creates a character of `gender` straight from the New Character modal's fields, with no LLM
+   * call: her sheet is the player's own words, and her LoRA's, ready to fill in by hand.
    */
   createBlank: (
     firstName: string,
     lastName: string,
     personality: string,
+    gender: Gender,
     lora?: CharacterLoraBrief
   ) => Promise<void>
   /**
@@ -318,14 +338,14 @@ interface CharacterStoreState {
   /**
    * Renders one set: `fill` queues only the images missing from disk; `regenerate` renders the
    * set whole into staging and commits it at the end, under the regenerate modal's edit where
-   * it came from one. `withoutLora` renders it without her LoRA, which stays on her record.
+   * it came from one. `loras` says which LoRAs it draws other than her record's.
    */
   generateSet: (
     charId: string,
     target: RenderTarget,
     mode: RenderMode,
     edit?: RenderEdit,
-    withoutLora?: boolean
+    loras?: LoraChoice
   ) => Promise<void>
   /** Aborts one set's outstanding jobs, leaving the rest of the run alone. */
   cancelSet: (charId: string, target: RenderTarget) => Promise<void>
@@ -341,7 +361,12 @@ interface CharacterStoreState {
     patch: Partial<CustomOutfit>
   ) => Promise<boolean>
   /** Keeps every group one regenerate button sent on her record, for the modal to reopen on. */
-  writeRegenTags: (charId: string, target: RegenTarget, edit: PromptEdit) => Promise<boolean>
+  writeRegenTags: (
+    charId: string,
+    target: RegenTarget,
+    edit: PromptEdit,
+    tags: DefaultTags
+  ) => Promise<boolean>
   /**
    * Deletes one player-authored wardrobe, its images and its record entry; refused outright
    * while anything of that set is still rendering.
@@ -353,7 +378,7 @@ interface CharacterStoreState {
    * Merges a write into one player-authored CG pair on her record as it stands at its turn;
    * a field the patch leaves out keeps what the slot holds.
    */
-  writeCustomCg: (charId: string, slot: CustomCgSlot, patch: Partial<CustomCg>) => Promise<boolean>
+  writeCustomCg: (charId: string, slot: CustomCgSlot, patch: CustomCgPatch) => Promise<boolean>
   /**
    * Deletes one player-authored CG pair, both its images and its record entry; refused outright
    * while the pair or either of its images is still rendering.
@@ -367,28 +392,36 @@ interface CharacterStoreState {
   exportCard: (charId: string) => Promise<ExportOutcome>
   /** Composes a SillyTavern sprite pack for one character and saves it where the player picks. */
   exportSpritePack: (charId: string) => Promise<ExportOutcome>
-  /** Adopts a character zip picked through the native open dialog into the roster. */
+  /**
+   * Adopts a character zip, or every member of a pack that passes, picked through the native
+   * open dialog into the roster; true when anyone was added.
+   */
   importCharacter: () => Promise<boolean>
   /** Copies one character under a fresh id and splices the copy into the roster. */
   duplicateCharacter: (charId: string) => Promise<boolean>
   /** Opens one character's folder in the OS file manager. */
   openFolder: (charId: string) => Promise<void>
   /**
-   * Queues a fill for every incomplete optional set of every character, those in `withoutLora`
-   * rendered without their LoRA; returns how many.
+   * Queues a fill for every incomplete optional set of every character, each drawing the LoRAs
+   * `lorasFor` says; returns how many.
    */
-  generateAllMissing: (gates: MissingContentGates, withoutLora?: ReadonlySet<string>) => number
+  generateAllMissing: (
+    gates: MissingContentGates,
+    lorasFor?: (charId: string, target: RenderTarget) => LoraChoice
+  ) => number
   /**
    * Writes one wardrobe's repaired sprites over the set, plus the paint layer they were made
    * with, kept as the file `kind` names. `paintLayer` is `null` where the repair keeps
-   * none — the hand fix — and the write removes that file instead.
+   * none — the hand fix — and the write removes that file instead. `base` is the set's base
+   * frame, which only the erase rewrites.
    */
   applyWardrobeFix: (
     charId: string,
     set: OutfitSet | null,
     images: WardrobeFixImage[],
     paintLayer: string | null,
-    kind: WardrobeLayer
+    kind: WardrobeLayer,
+    base?: string
   ) => Promise<boolean>
   /** Throws away one repair's kept paint layer, where there is one to throw away. */
   discardWardrobeLayer: (
@@ -399,16 +432,30 @@ interface CharacterStoreState {
   /** Whether one set has the base frame the hand fix repaints — the repair's own gate. */
   hasBaseImage: (charId: string, target: SetTarget) => Promise<boolean>
   /**
-   * Redraws the hand painted on in `paintLayer`, answering with the cutout and the region it
-   * changed, or `null` where the job failed or was cancelled.
+   * Redraws the hand painted on in `paintLayer` at `denoise`, answering with the cutout and the
+   * region it changed, or `null` where the job failed or was cancelled.
    */
   fixHands: (
     charId: string,
     set: OutfitSet | null,
-    paintLayer: string
-  ) => Promise<HandFixResult | null>
+    paintLayer: string,
+    denoise: number
+  ) => Promise<RegionFixResult | null>
   /** Stops a hand fix in flight, leaving the character's other work alone. */
   cancelHandFix: (charId: string, set: OutfitSet | null) => Promise<void>
+  /**
+   * Redraws what was painted or marked over one wardrobe's neutral sprite at `denoise`,
+   * answering as `fixHands` does: the cutout and the region, or `null` where the job failed or
+   * was cancelled.
+   */
+  repaint: (
+    charId: string,
+    set: OutfitSet | null,
+    layers: { source: string; paint: string; mask: string },
+    denoise: number
+  ) => Promise<RegionFixResult | null>
+  /** Stops a repaint in flight, leaving the character's other work alone. */
+  cancelRepaint: (charId: string, set: OutfitSet | null) => Promise<void>
   /** What the portrait modal opens on, or `null` where her sprite could not be read. */
   readProfileCrop: (charId: string) => Promise<ProfileCropInfo | null>
   /** Which of one character's room backgrounds are rendered, or `null` where that is unknown. */
@@ -603,13 +650,15 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
     firstName,
     lastName,
     prompt,
+    gender,
     namesAreSuggestions = false,
     options = {},
     reference,
     lora
   ) => {
     // The folder is created before the LLM call, carrying the brief and the picture it was
-    // submitted with: a write cut short is resumed from her folder alone.
+    // submitted with and the gender on the record: a write cut short is resumed from her
+    // folder alone.
     const brief: CharacterBrief = {
       prompt,
       namesAreSuggestions,
@@ -620,6 +669,7 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
     const created = await window.api.chars.create(
       firstName.trim(),
       lastName.trim(),
+      gender,
       brief,
       reference
     )
@@ -648,22 +698,29 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
     await runWritePipeline(charId, request, set, get)
   },
 
-  createBlank: async (firstName, lastName, personality, lora) => {
-    const pose = poseKeysOf(useAssetStore.getState().poses)[0]
+  createBlank: async (firstName, lastName, personality, gender, lora) => {
+    // The first of the poses drawn for her gender.
+    const pose = poseKeysFor(useAssetStore.getState().poses, gender)[0]
     if (pose === undefined) {
       useUiStore.getState().showError(NO_POSES)
       return
     }
 
     // No brief, no reference: a blank has nothing an interrupted run could resume from.
-    const created = await window.api.chars.create(firstName.trim(), lastName.trim())
+    const created = await window.api.chars.create(firstName.trim(), lastName.trim(), gender)
     if (!created.ok) {
       useUiStore.getState().showError(created.error)
       return
     }
 
     const sheet = blankSheet(created.data, personality, pose)
-    const saved = await window.api.chars.update(lora ? withCharacterLora(sheet, lora) : sheet)
+    const subject = subjectTagsOf(
+      defaultTagsOf(useSettingsStore.getState().settings),
+      genderOf(created.data)
+    )
+    const saved = await window.api.chars.update(
+      lora ? withCharacterLora(sheet, lora, subject) : sheet
+    )
     if (!saved.ok) {
       useUiStore.getState().showError(saved.error)
       // Nothing was ever written to her folder that a player could open, so it does not stay.
@@ -699,13 +756,13 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
     await runWritePipeline(charId, request, set, get, withoutLora)
   },
 
-  generateSet: async (charId, target, mode, edit, withoutLora = false) => {
+  generateSet: async (charId, target, mode, edit, loras = {}) => {
     if (!get().characters[charId]) return
 
     // A run already holding this character takes the set.
     const run = activeRuns.get(charId)
     if (run) {
-      queueOnRun(charId, run, target, mode, edit, withoutLora, set, get)
+      queueOnRun(charId, run, target, mode, edit, loras, set, get)
       return
     }
 
@@ -713,7 +770,7 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
     const started: ActiveRun = { pending: [] }
     activeRuns.set(charId, started)
 
-    const spec = await prepareSpec(charId, target, mode, edit, withoutLora, set, get)
+    const spec = await prepareSpec(charId, target, mode, edit, loras, set, get)
     const specs = spec && specKeys(spec).length > 0 ? [spec] : []
     const character = get().characters[charId]
     if (!character || (specs.length === 0 && started.pending.length === 0)) {
@@ -777,14 +834,21 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
   writeCustomOutfit: (charId, slot, patch) =>
     patchCharacter(charId, (current) => withCustomOutfit(current, slot, patch), set, get),
 
-  writeRegenTags: (charId, target, edit) => {
+  writeRegenTags: (charId, target, edit, tags) => {
     // An entry the record already holds word for word is not written again: a repeated roll
     // of one sprite would otherwise stamp her record on every press.
-    const held = get().characters[charId]?.regenTags?.[target]
-    if (held !== undefined && JSON.stringify(held) === JSON.stringify(edit)) {
+    const current = get().characters[charId]
+    const held = current?.regenTags?.[target]
+    const kept = current && withRegenEdit(current, target, edit, tags).regenTags?.[target]
+    if (held !== undefined && JSON.stringify(held) === JSON.stringify(kept)) {
       return Promise.resolve(true)
     }
-    return patchCharacter(charId, (current) => withRegenEdit(current, target, edit), set, get)
+    return patchCharacter(
+      charId,
+      (fresh) => withRegenEdit(fresh, target, edit, tags),
+      set,
+      get
+    )
   },
 
   deleteCustomOutfit: async (charId, slot) => {
@@ -882,7 +946,7 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
     const character = get().characters[charId]
     let base64: string
     try {
-      base64 = await composeSpritePack(charId)
+      base64 = await composeSpritePack(charId, character)
     } catch (err) {
       useUiStore.getState().showError(exportErrorOf(err))
       return 'failed'
@@ -908,8 +972,11 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
     // A dismissed dialog: nothing was added.
     if (result.data === null) return false
 
-    await adoptCharacter(result.data, set)
-    return true
+    const { characters, refused } = result.data
+    for (const character of characters) await adoptCharacter(character, set)
+    // A pack's members that did not pass, the rest already in.
+    if (refused) useUiStore.getState().showError(refused)
+    return characters.length > 0
   },
 
   duplicateCharacter: async (charId) => {
@@ -928,7 +995,7 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
     if (!result.ok) useUiStore.getState().showError(result.error)
   },
 
-  generateAllMissing: (gates, withoutLora = new Set()) => {
+  generateAllMissing: (gates, lorasFor) => {
     // Recomputed, not taken from the caller: a bucket may have landed since the confirm opened.
     const plan = missingContentPlan(get(), gates)
     // Never awaited: a `generateSet` resolves only once its whole run drains.
@@ -938,19 +1005,20 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
         entry.target,
         'fill',
         undefined,
-        withoutLora.has(entry.charId)
+        lorasFor?.(entry.charId, entry.target)
       )
     }
     return plan.length
   },
 
-  applyWardrobeFix: async (charId, outfitSet, images, paintLayer, kind) => {
+  applyWardrobeFix: async (charId, outfitSet, images, paintLayer, kind, base) => {
     const result = await window.api.chars.applyWardrobeFix(
       charId,
       outfitSet ?? 'default',
       images,
       paintLayer,
-      kind
+      kind,
+      base
     )
     if (!result.ok) {
       useUiStore.getState().showError(result.error)
@@ -974,7 +1042,7 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
     return !result.ok || result.data
   },
 
-  fixHands: async (charId, outfitSet, paintLayer) => {
+  fixHands: async (charId, outfitSet, paintLayer, denoise) => {
     const character = get().characters[charId]
     if (!character) return null
 
@@ -984,6 +1052,7 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
       character,
       outfitSet ?? 'default',
       paintLayer,
+      denoise,
       rerollSeed(character)
     )
     if (!result.ok) {
@@ -996,6 +1065,32 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
 
   cancelHandFix: async (charId, outfitSet) => {
     await window.api.jobs.cancelKeys(charId, [`hands:${outfitSet ?? 'default'}`])
+  },
+
+  repaint: async (charId, outfitSet, layers, denoise) => {
+    const character = get().characters[charId]
+    if (!character) return null
+
+    // A fresh seed every press, recorded nowhere, as the hand fix rolls one.
+    const result = await window.api.comfy.repaint(
+      character,
+      outfitSet ?? 'default',
+      layers.source,
+      layers.paint,
+      layers.mask,
+      denoise,
+      rerollSeed(character)
+    )
+    if (!result.ok) {
+      // A cancel is the player's own answer, not a failure to report.
+      if (result.error.code !== 'CANCELLED') useUiStore.getState().showError(result.error)
+      return null
+    }
+    return result.data
+  },
+
+  cancelRepaint: async (charId, outfitSet) => {
+    await window.api.jobs.cancelKeys(charId, [`repaint:${outfitSet ?? 'default'}`])
   },
 
   readProfileCrop: async (charId) => {
@@ -1205,15 +1300,32 @@ interface Staging {
   staged: boolean
 }
 
-/** Whether a bucket renders her without the LoRA the player was told is missing. */
-interface LoraChoice {
+/**
+ * Which LoRAs a bucket draws other than her record's: hers left off where the player answered
+ * to render without it, ComfyUI not listing it, and a custom CG's position LoRA in place of its
+ * pair's — `null` for none — where the bucket carries one.
+ */
+export interface LoraChoice {
   withoutLora?: boolean
+  cgLora?: DrawnLora | null
 }
 
 /** Her record as a render sends it without her LoRA, which her record itself keeps. */
 function withoutLoraOf(character: Character): Character {
   const { lora: _lora, ...rest } = character
   return rest
+}
+
+/**
+ * Her record as one bucket sends it to ComfyUI, the LoRAs its choice names changed on this copy
+ * alone: her record itself keeps its own.
+ */
+function drawnAs(character: Character, spec: RenderTaskSpec): Character {
+  const held = spec.withoutLora ? withoutLoraOf(character) : character
+  if (spec.cgLora === undefined) return held
+  const slot =
+    spec.kind === 'customCg' ? spec.slot : spec.kind === 'cg' ? customCgSlotOf(spec.position) : null
+  return slot ? withCustomCg(held, slot, { lora: spec.cgLora }) : held
 }
 
 /**
@@ -1337,7 +1449,10 @@ function rerollSeed(character: Character, chosen?: number): number {
   return seedsFrozen() ? character.generationSeed : (chosen ?? randomSeed())
 }
 
-/** The optional buckets a New Character run adds, in the order they render. */
+/**
+ * The optional buckets a New Character run adds, in the order they render; the stock CGs only
+ * for a character who has them.
+ */
 function optionalSpecs(
   character: Character,
   options: GenerateOptions,
@@ -1360,7 +1475,7 @@ function optionalSpecs(
   if (options.pe) specs.push(outfit('pe'))
   if (options.swim) specs.push(outfit('swim'))
   if (options.nude && !sfwWithholds('nude', noNsfwImages)) specs.push(outfit('nude'))
-  if (options.cgs && !sfwWithholds('cgs', noNsfwImages)) {
+  if (options.cgs && stockCgsFor(character) && !sfwWithholds('cgs', noNsfwImages)) {
     specs.push({ kind: 'cgs', positions: [...STOCK_POSITIONS], staged: true, ...plan('cgs') })
   }
   if (options.room) specs.push({ kind: 'room', variants: [...ROOM_VARIANTS], staged: true })
@@ -1381,8 +1496,8 @@ interface PendingSet {
   taskId: number
   /** What the regenerate modal settled, held until the run reaches this set and plans it. */
   edit?: RenderEdit
-  /** Whether the player answered to render it without her missing LoRA. */
-  withoutLora?: boolean
+  /** Which LoRAs it draws other than her record's, as the player answered. */
+  loras?: LoraChoice
 }
 
 interface ActiveRun {
@@ -1408,7 +1523,7 @@ function queueOnRun(
   target: RenderTarget,
   mode: RenderMode,
   edit: RenderEdit | undefined,
-  withoutLora: boolean,
+  loras: LoraChoice,
   set: SetState,
   get: () => CharacterStoreState
 ): void {
@@ -1424,7 +1539,7 @@ function queueOnRun(
     mode,
     taskId: nextTaskId++,
     ...(edit ? { edit } : {}),
-    ...(withoutLora ? { withoutLora } : {})
+    loras
   }
   run.pending.push(pending)
   set((state) => {
@@ -1503,17 +1618,21 @@ function specKeys(spec: RenderTaskSpec): readonly string[] {
   return spec.emotions
 }
 
-/** How many images a set would render if it started now — a queued bucket's denominator. */
+/**
+ * How many images a set would render if it started now — a queued bucket's denominator; none
+ * of the stock CGs for a character who has none.
+ */
 function plannedTotal(
   charId: string,
   target: RenderTarget,
   mode: RenderMode,
   get: () => CharacterStoreState
 ): number {
+  const state = get()
+  if (isStockCgTarget(target) && !stockCgsFor(state.characters[charId])) return 0
   // One image whichever mode asked: a re-roll replaces exactly the clicked sprite or CG.
   if (isExpressionTarget(target)) return 1
   if (isCgTarget(target)) return 1
-  const state = get()
   if (isCustomCgSlot(target)) {
     const pair = pairOf(target)
     return mode === 'regenerate' ? pair.length : pair.filter((p) => !state.cgs[charId]?.[p]).length
@@ -1602,7 +1721,7 @@ export function missingContentPlan(
           EMOTIONS.filter((emotion) => !state.outfits[charId]?.[slot]?.[emotion]).length
         )
       }
-      if (!sfwWithholds('cgs', gates.noNsfwImages)) {
+      if (stockCgsFor(character) && !sfwWithholds('cgs', gates.noNsfwImages)) {
         consider('cgs', STOCK_POSITIONS.filter((position) => !state.cgs[charId]?.[position]).length)
       }
       // The same for a CG pair: only a slot her record carries tags for.
@@ -1621,20 +1740,25 @@ export function missingContentPlan(
 }
 
 /**
- * What rendering one set now means: which images, which seed, whether staged, and whether
- * without her LoRA.
+ * What rendering one set now means: which images, which seed, whether staged, and which LoRAs
+ * it draws other than her record's.
  */
 async function prepareSpec(
   charId: string,
   target: RenderTarget,
   mode: RenderMode,
   edit: RenderEdit | undefined,
-  withoutLora: boolean,
+  loras: LoraChoice,
   set: SetState,
   get: () => CharacterStoreState
 ): Promise<RenderTaskSpec | null> {
   const spec = await planSpec(charId, target, mode, edit, set, get)
-  return spec && withoutLora ? { ...spec, withoutLora } : spec
+  if (!spec) return spec
+  return {
+    ...spec,
+    ...(loras.withoutLora ? { withoutLora: true } : {}),
+    ...(loras.cgLora !== undefined ? { cgLora: loras.cgLora } : {})
+  }
 }
 
 /** {@link prepareSpec} short of the LoRA, which every kind of set carries alike. */
@@ -1648,6 +1772,8 @@ async function planSpec(
 ): Promise<RenderTaskSpec | null> {
   const character = get().characters[charId]
   if (!character) return null
+  // The stock CGs, whole or one at a time, are rendered only for a character who has them.
+  if (isStockCgTarget(target) && !stockCgsFor(character)) return null
 
   // The seed the modal settled, a fresh one where it asked for one, and nothing without a modal.
   const chosen = edit === undefined ? undefined : (edit.seed ?? randomSeed())
@@ -1902,8 +2028,13 @@ async function runWritePipeline(
     }))
   }
 
+  // Her gender is read off the record before the prompt is built, so a resumed write keeps it.
+  const pending = get().characters[charId]
+  if (!pending) return
+  const gender = genderOf(pending)
+
   const poses = useAssetStore.getState().poses
-  if (Object.keys(poses).length === 0) {
+  if (poseKeysFor(poses, gender).length === 0) {
     fail(NO_POSES)
     return
   }
@@ -1914,6 +2045,7 @@ async function runWritePipeline(
     request.firstName,
     request.lastName,
     request.prompt,
+    gender,
     poses,
     useGrabBagStore.getState().draw(SEED_WORD_BAG, SEED_WORDS),
     request.namesAreSuggestions,
@@ -1940,9 +2072,14 @@ async function runWritePipeline(
   const character = get().characters[charId]
   if (!character) return
 
-  const written = draftToCharacter(character, drafted.data, poses, traits)
-  const filled = request.lora ? withCharacterLora(written, request.lora) : written
-  const missing = missingRequiredFields(filled)
+  // The subject tags in force for her gender as her sheet lands.
+  const subject = subjectTagsOf(
+    defaultTagsOf(useSettingsStore.getState().settings),
+    genderOf(character)
+  )
+  const written = draftToCharacter(character, drafted.data, poses, subject, traits)
+  const filled = request.lora ? withCharacterLora(written, request.lora, subject) : written
+  const missing = missingRequiredFields(filled, subject)
   if (missing.length > 0) {
     // An empty required field is a job failure.
     fail({
@@ -2163,7 +2300,7 @@ async function runBuckets(
             next.target,
             next.mode,
             next.edit,
-            next.withoutLora ?? false,
+            next.loras ?? {},
             set,
             get
           )
@@ -2378,10 +2515,9 @@ async function runBuckets(
     const bucketId = bucketIdFor(target)
     /** Read fresh on every check — a cancel can land at any point in a bucket. */
     const cancelled = (): boolean => isBucketCancelled(charId, bucketId)
-    // The character as the store holds it now, not as the run captured it, her LoRA left off
-    // where the player answered to render without it.
-    const held = get().characters[charId] ?? character
-    const current = spec.withoutLora ? withoutLoraOf(held) : held
+    // The character as the store holds it now, not as the run captured it, drawing the LoRAs
+    // the player answered for.
+    const current = drawnAs(get().characters[charId] ?? character, spec)
 
     // Cancelled before it started: no jobs to abort, and the run carries on to the next set.
     if (cancelled()) {
@@ -2703,25 +2839,66 @@ type ManageOrderState = Pick<
   'characters' | 'order' | 'removedDefaults' | 'pregenIds' | 'progress'
 >
 
-/**
- * The Manage grid's order: in-flight run first, newest-write-first own characters, then shipped
- * last. **Both keys turn over only on a run start/end or a file write, never a progress tick**,
- * so nothing shuffles under the cursor mid-render.
- */
-export function manageOrderOf(state: ManageOrderState): string[] {
-  const running: string[] = []
-  const own: string[] = []
-  const shipped: string[] = []
+/** The orders a character grid can be sorted in. */
+export type CharacterSort = 'recent' | 'firstName' | 'girlsFirst' | 'guysFirst' | 'customFirst'
 
+/** Two names compared as a reader would: case and accents aside, digits by value. */
+function compareNames(a: string, b: string): number {
+  return a.localeCompare(b, undefined, { sensitivity: 'base', numeric: true })
+}
+
+/**
+ * `ids` in the order `sort` names. Every order falls back on first name, then surname, then
+ * charId, so equal keys come out the same way every time; a blank first name sorts after every
+ * named character. A file with no `updatedAt` — the shipped cast unedited, or one written before
+ * the field — reads as the oldest.
+ */
+export function sortCharacterIds(
+  ids: readonly string[],
+  characters: Record<string, Character>,
+  pregenIds: readonly string[],
+  sort: CharacterSort
+): string[] {
+  const stampOf = (charId: string): number => characters[charId]?.updatedAt ?? 0
+  const isGuy = (charId: string): number => (genderOf(characters[charId]) === 'male' ? 1 : 0)
+  const isShipped = (charId: string): number => (pregenIds.includes(charId) ? 1 : 0)
+
+  const byName = (a: string, b: string): number => {
+    const first = characters[a]?.firstName.trim() ?? ''
+    const other = characters[b]?.firstName.trim() ?? ''
+    if (!first !== !other) return first ? -1 : 1
+    return (
+      compareNames(first, other) ||
+      compareNames(characters[a]?.lastName.trim() ?? '', characters[b]?.lastName.trim() ?? '') ||
+      (a < b ? -1 : a > b ? 1 : 0)
+    )
+  }
+  const byStamp = (a: string, b: string): number => stampOf(b) - stampOf(a) || byName(a, b)
+
+  const compare: Record<CharacterSort, (a: string, b: string) => number> = {
+    recent: byStamp,
+    firstName: byName,
+    girlsFirst: (a, b) => isGuy(a) - isGuy(b) || byName(a, b),
+    guysFirst: (a, b) => isGuy(b) - isGuy(a) || byName(a, b),
+    customFirst: (a, b) => isShipped(a) - isShipped(b) || byStamp(a, b)
+  }
+  return [...ids].sort(compare[sort])
+}
+
+/**
+ * The Manage grid's order: a run in flight first, in roster order, so a character just started
+ * never lands in the middle of the grid; then everybody else as `sort` names. **The keys turn
+ * over only on a run start/end or a file write, never a progress tick**, so nothing shuffles
+ * under the cursor mid-render.
+ */
+export function manageOrderOf(state: ManageOrderState, sort: CharacterSort): string[] {
+  const running: string[] = []
+  const rest: string[] = []
   for (const charId of visibleOrderOf(state)) {
     if (isInFlight(state.progress[charId])) running.push(charId)
-    else if (isPregenOf(state, charId)) shipped.push(charId)
-    else own.push(charId)
+    else rest.push(charId)
   }
-
-  // Stable, so equal stamps keep roster order; a file written before `updatedAt` is oldest.
-  own.sort((a, b) => (state.characters[b]?.updatedAt ?? 0) - (state.characters[a]?.updatedAt ?? 0))
-  return [...running, ...own, ...shipped]
+  return [...running, ...sortCharacterIds(rest, state.characters, state.pregenIds, sort)]
 }
 
 /** True when every one of a set's seven sprites is on disk — a partial set is none. */

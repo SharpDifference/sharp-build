@@ -8,7 +8,13 @@ import {
   replaysToDelete,
   type SlotReplay
 } from '@shared/replays'
-import { hasSemester, recordReplayIds, SEMESTER_NOT_FOUND, semesterOf } from '@shared/semesters'
+import {
+  hasSemester,
+  recordReplayIds,
+  SEMESTER_NOT_FOUND,
+  semesterOf,
+  withTransfers
+} from '@shared/semesters'
 import {
   APPLICATION_INVALID,
   APPLICATION_NOT_FOUND,
@@ -26,6 +32,7 @@ import {
   ENROLLMENT_READ,
   ENROLLMENT_UNREADABLE,
   groupSaveIds,
+  heldNightField,
   listedSaveIds,
   manualSaveId,
   maskedField,
@@ -403,13 +410,15 @@ export async function listPlaythroughs(): Promise<PlaythroughSummary[]> {
     for (const saveId of await newestWrittenFirst(playthroughId, saveIds)) {
       try {
         const save = await loadSave(playthroughId, saveId)
-        // The roster and the semester the save is in; one the record does not hold is unreadable.
-        const semester = record ? semesterOf(record, save.semester) : null
+        // The roster and the semester the save is in, whoever transferred in joined on; one the
+        // record does not hold is unreadable.
+        const semester = record ? withTransfers(semesterOf(record, save.semester), save) : null
         summary = {
           ...named,
           chars: semester?.chars ?? [],
           // A pick New Game left masked stays masked until she has been met.
           ...(semester ? maskedField(semester.chars, semester.masked, save.charInfo) : {}),
+          ...heldNightField(save),
           date: save.date,
           time: save.time,
           ...(semester && semester.index > 0 ? { semesterIndex: semester.index } : {}),

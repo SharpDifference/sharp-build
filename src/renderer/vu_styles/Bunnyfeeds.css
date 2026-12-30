@@ -144,6 +144,25 @@
   text-transform: lowercase;
 }
 
+.vu-bf-delivery {
+  display: inline-block;
+  margin-left: 8px;
+  min-width: 48px;
+  color: var(--vu-text-muted);
+  font: 700 11px var(--font-mono);
+  white-space: nowrap;
+}
+
+.vu-bf-spinner {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  vertical-align: middle;
+}
+
 /* Reply and Cancel are words, not buttons: quiet mono after the line, like a feed's own. */
 .vu-bf-comment-reply {
   margin-left: 8px;
@@ -180,19 +199,54 @@
   flex: none;
 }
 
-.vu-bf-comment-input {
+.vu-bf-draft {
+  position: relative;
   flex: 1;
   min-width: 0;
+}
+
+.vu-bf-comment-input {
+  display: block;
   width: 100%;
   padding: 13.5px 18px;
   border-radius: 999px;
   font-size: 13.5px;
 }
 
-/* A tag in a comment is drawn exactly like the handle over it, so a handle reads the same anywhere. */
+/* Replace the plain caption only when the tagged one follows it directly, with no picture between. */
+.vu-bb-post-text:has(+ .vu-bf-caption),
+.vu-bf-caption:not(.vu-bb-post-text + .vu-bf-caption) {
+  display: none;
+}
+
+/* Inline handles follow the day and night accent. */
 .vu-bf-comment-mention {
-  color: color-mix(in oklab, var(--vu-text) 72%, var(--vu-accent));
+  color: var(--vu-accent);
   font: 700 12px var(--font-mono);
+}
+
+/* The field keeps its caret, selection and keyboard handling. The ink uses the same glyph widths. */
+.vu-bf-draft input:has(+ .vu-bf-draft-overlay) {
+  color: transparent;
+  caret-color: var(--vu-text);
+}
+
+.vu-bf-draft-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: transparent;
+  border-color: transparent;
+}
+
+.vu-bf-draft-overlay > span {
+  display: block;
+  overflow: hidden;
+  white-space: pre;
+}
+
+.vu-bf-draft-overlay .vu-bf-comment-mention {
+  font: inherit;
 }
 
 /* The contacts @ lists: the shared floating list, standing in the column under the well rather

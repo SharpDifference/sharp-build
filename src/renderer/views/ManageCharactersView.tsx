@@ -1,9 +1,18 @@
 import { useEffect, useMemo, useState, type JSX } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { characterLoraOf } from '@shared/comfyModels'
+import { customCgLabelOf, customCgLoraOf } from '@shared/customCgs'
+import { pronounsOf } from '@shared/gender'
+import { isCustomCgSlot } from '@shared/positions'
 import { pictureKeySet } from '@shared/settingsRules'
-import { fullNameOf, type Character } from '@shared/types'
+import {
+  fullNameOf,
+  type Character,
+  type CustomCgSlot,
+  type SetTarget
+} from '@shared/types'
 import { CharacterJobCard } from '../components/CharacterJobCard'
+import { CharacterSortPill } from '../components/CharacterSortPill'
 import { ConfirmModal } from '../components/ConfirmModal'
 import { DeadNote } from '../components/DeadNote'
 import { DESKTOP_ONLY_NOTE, isWebBuild } from '../platform'
@@ -14,7 +23,8 @@ import {
   isUnfinished,
   manageOrderOf,
   missingContentPlan,
-  useCharacterStore
+  useCharacterStore,
+  type CharacterSort
 } from '../stores/characterStore'
 import { reshuffleSuggestions } from '../prompts/characterSuggestions'
 import { useComfyStore } from '../stores/comfyStore'
@@ -71,12 +81,24 @@ function namesPhrase(names: readonly string[]): string {
     : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`
 }
 
-/** What the fill confirm adds where some of its characters' LoRAs are missing. */
+/**
+ * What the fill confirm adds where some of its characters' LoRAs are missing, each named.
+ */
 function missingLorasLine(names: readonly string[]): string {
   return names.length === 1
-    ? `${names[0]}'s LoRA is missing, so her sets will be generated without it.`
-    : `The LoRAs of ${namesPhrase(names)} are missing, so their sets will be generated without them.`
+    ? `${names[0]}'s LoRA is missing. Generation will proceed without it.`
+    : `LoRAs for ${namesPhrase(names)} are missing. Generation will proceed without them.`
 }
+
+/** And where some of its custom CGs' position LoRAs are, each named as her CG: "Ana's bunny". */
+function missingPositionLorasLine(cgs: readonly string[]): string {
+  return cgs.length === 1
+    ? `Position LoRA for ${cgs[0]} is missing. Generation will proceed without it.`
+    : `Position LoRAs for ${namesPhrase(cgs)} are missing. Generation will proceed without them.`
+}
+
+/** The order the grid was last sorted in this launch, which every visit opens on. */
+let lastSort: CharacterSort = 'recent'
 
 /**
  * Manage Characters: one grid for existing and in-flight characters, plus
@@ -131,8 +153,12 @@ export function ManageCharactersView(): JSX.Element {
   const [filling, setFilling] = useState(false)
   const [restoring, setRestoring] = useState(false)
   const [stopping, setStopping] = useState(false)
-  // Which of the fill's characters will render without their missing LoRA, asked as it opens.
+  // Which of the fill's characters will render without their missing LoRA, and which of its
+  // custom CG pairs without their missing position LoRA, asked as it opens.
   const [fillWithoutLora, setFillWithoutLora] = useState<string[]>([])
+  const [fillWithoutCgLora, setFillWithoutCgLora] = useState<
+    { charId: string; slot: CustomCgSlot }[]
+  >([])
   const [checkingLoras, setCheckingLoras] = useState(false)
   // A resumed write whose LoRA is missing, waiting on the player's answer.
   const [retryLora, setRetryLora] = useState<{ charId: string; file: string } | null>(null)
@@ -141,13 +167,17 @@ export function ManageCharactersView(): JSX.Element {
   // Drawn once per visit, from the dev switch or the machine clock.
   const [theme] = useState(heldScreenTheme)
 
-  // Generating first, then the newest write, then the shipped cast — a run in
-  // progress is what the player came back to look at, and what he last worked on is
-  // what he is likely to want next. A character who has just finished generating is
-  // therefore first in the grid, having been written a moment ago.
+  // Every visit opens on the order he last picked this launch, and on the newest write before
+  // he has picked one. `sorted` is whether he has changed it since, which deals the grid at once.
+  const [sort, setSort] = useState<CharacterSort>(() => lastSort)
+  const [sorted, setSorted] = useState(false)
+  const [popupHost, setPopupHost] = useState<HTMLElement | null>(null)
+
+  // Generating first whatever the sort: a run in progress is what the player came back to look at.
   const order = useMemo(
-    () => manageOrderOf({ characters, order: allOrder, removedDefaults, pregenIds, progress }),
-    [characters, allOrder, removedDefaults, pregenIds, progress]
+    () =>
+      manageOrderOf({ characters, order: allOrder, removedDefaults, pregenIds, progress }, sort),
+    [characters, allOrder, removedDefaults, pregenIds, progress, sort]
   )
 
   useEffect(() => {
@@ -205,26 +235,42 @@ export function ManageCharactersView(): JSX.Element {
   )
   const missingImages = missing.reduce((total, entry) => total + entry.missing, 0)
 
-  /** Which of these characters carry a LoRA the ComfyUI the settings name does not list. */
-  const missingLoraIds = async (charIds: readonly string[]): Promise<string[]> => {
-    const withLora = charIds.filter(
+  /**
+   * Which of these sets' characters carry a LoRA the ComfyUI the settings name does not list,
+   * and which of their custom CG pairs carry a position LoRA it does not.
+   */
+  const missingLorasOf = async (
+    sets: readonly { charId: string; target: SetTarget }[]
+  ): Promise<{ charIds: string[]; cgs: { charId: string; slot: CustomCgSlot }[] }> => {
+    const withLora = [...new Set(sets.map((entry) => entry.charId))].filter(
       (charId) => characters[charId] && characterLoraOf(characters[charId])
     )
-    if (withLora.length === 0) return []
+    const cgsWithLora = sets.flatMap(({ charId, target }) =>
+      characters[charId] && isCustomCgSlot(target) && customCgLoraOf(characters[charId], target)
+        ? [{ charId, slot: target }]
+        : []
+    )
+    if (withLora.length === 0 && cgsWithLora.length === 0) return { charIds: [], cgs: [] }
     const listed = await listLoras()
     // A list that cannot be had says nothing: the jobs then say for themselves.
-    if (listed === null) return []
-    return withLora.filter(
-      (charId) => !listed.includes(characterLoraOf(characters[charId])?.name ?? '')
-    )
+    if (listed === null) return { charIds: [], cgs: [] }
+    return {
+      charIds: withLora.filter(
+        (charId) => !listed.includes(characterLoraOf(characters[charId])?.name ?? '')
+      ),
+      cgs: cgsWithLora.filter(
+        ({ charId, slot }) => !listed.includes(customCgLoraOf(characters[charId], slot)?.name ?? '')
+      )
+    }
   }
 
-  /** Opens the fill confirm once it knows whose LoRA is missing. */
+  /** Opens the fill confirm once it knows whose LoRA, and which CG's, is missing. */
   const openFill = (): void => {
     setCheckingLoras(true)
-    void missingLoraIds([...new Set(missing.map((entry) => entry.charId))])
-      .then((ids) => {
-        setFillWithoutLora(ids)
+    void missingLorasOf(missing)
+      .then(({ charIds, cgs }) => {
+        setFillWithoutLora(charIds)
+        setFillWithoutCgLora(cgs)
         setFilling(true)
       })
       .finally(() => setCheckingLoras(false))
@@ -376,12 +422,31 @@ export function ManageCharactersView(): JSX.Element {
             {importing ? 'Importing…' : 'Import character ZIP'}
           </motion.button>
         </div>
+
+        {/* The grid's order, on a row of its own at the header's end: the actions fill theirs.
+            The row stands while the roster is read, so the grid does not drop when it lands. */}
+        <div className="vu-manage-sort">
+          {order.length > 0 && (
+            <CharacterSortPill
+              id="manage-sort"
+              value={sort}
+              popupHost={popupHost}
+              onChange={(next) => {
+                lastSort = next
+                setSort(next)
+                setSorted(true)
+              }}
+            />
+          )}
+        </div>
       </motion.header>
 
       <div className="vu-manage-body">
+        {/* Keyed on the order, so a new one deals again from the top. */}
         <motion.ul
+          key={sort}
           className="vu-manage-grid"
-          variants={dealt(0.25, 0.04)}
+          variants={sorted ? dealt(0, 0.03) : dealt(0.25, 0.04)}
           initial="hidden"
           animate="shown"
         >
@@ -435,6 +500,9 @@ export function ManageCharactersView(): JSX.Element {
         <div className="vu-manage-fade" />
       </div>
 
+      {/* The frame the sort's list is placed against: the whole screen, taking no pointer. */}
+      <div className="vu-popups" ref={setPopupHost} />
+
       <AnimatePresence>
         {generating && (
           <GenerateCharacterModal
@@ -445,6 +513,7 @@ export function ManageCharactersView(): JSX.Element {
               firstName,
               lastName,
               prompt,
+              gender,
               namesAreSuggestions,
               options,
               reference,
@@ -456,15 +525,16 @@ export function ManageCharactersView(): JSX.Element {
                 firstName,
                 lastName,
                 prompt,
+                gender,
                 namesAreSuggestions,
                 options,
                 reference,
                 lora
               )
             }}
-            onCreateBlank={(firstName, lastName, personality, lora) => {
+            onCreateBlank={(firstName, lastName, personality, gender, lora) => {
               setGenerating(false)
-              void createBlank(firstName, lastName, personality, lora)
+              void createBlank(firstName, lastName, personality, gender, lora)
             }}
           />
         )}
@@ -504,7 +574,7 @@ export function ManageCharactersView(): JSX.Element {
             message={
               deletingIsShipped
                 ? `You can restore ${nameOf(deletingCharacter)} later with the Restore Default Characters button.`
-                : `${nameOf(deletingCharacter)} and all generated sprites will be permanently deleted. All playthroughs including her will become unloadable.`
+                : `${nameOf(deletingCharacter)} and all generated sprites will be permanently deleted. All playthroughs including ${pronounsOf(deletingCharacter).them} will become unloadable.`
             }
             onCancel={() => setDeleting(null)}
             onConfirm={() => {
@@ -550,6 +620,18 @@ export function ManageCharactersView(): JSX.Element {
                       )
                     )
                   ]
+                : []),
+              ...(fillWithoutCgLora.length > 0
+                ? [
+                    missingPositionLorasLine(
+                      fillWithoutCgLora.map(({ charId, slot }) => {
+                        const character = characters[charId]
+                        return character
+                          ? `${nameOf(character)}'s ${customCgLabelOf(character, slot)}`
+                          : slot
+                      })
+                    )
+                  ]
                 : [])
             ]}
             confirmText="Generate"
@@ -557,7 +639,12 @@ export function ManageCharactersView(): JSX.Element {
             onConfirm={() => {
               setFilling(false)
               // The store recomputes the list: a bucket may have landed while the modal was open.
-              generateAllMissing(gates, new Set(fillWithoutLora))
+              generateAllMissing(gates, (charId, target) => ({
+                withoutLora: fillWithoutLora.includes(charId),
+                ...(fillWithoutCgLora.some((cg) => cg.charId === charId && cg.slot === target)
+                  ? { cgLora: null }
+                  : {})
+              }))
             }}
           />
         )}

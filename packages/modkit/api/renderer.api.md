@@ -19,6 +19,7 @@ import { Variants } from 'motion/react';
 // @public
 export function addMemory(modId: string, charId: string, memory: CharMemory, options?: RecordWriteOptions & {
     replacing?: (memory: Readonly<CharMemory>) => boolean;
+    replacingUnmarked?: (memory: Readonly<CharMemory>) => boolean;
 }): Result<null>;
 
 // @public
@@ -60,6 +61,12 @@ export function BunnyMark(): JSX.Element;
 export function cancelCalls(modId: string, group: string): Promise<void>;
 
 // @public
+export function canInviteToScene(): boolean;
+
+// @public
+export function canRecordSceneTurn(modId?: string): boolean;
+
+// @public
 export function canRenderLocalImages(): boolean;
 
 // @public
@@ -74,6 +81,13 @@ export const character: (id: string) => Readonly<Character> | undefined;
 
 // @public
 export const characterInfo: (id: string) => Readonly<CharInfo> | undefined;
+
+// @public
+export function chatClock(): {
+    date: number;
+    time: TimeSlot;
+    night?: true;
+} | null;
 
 // @public
 export function CheckField(input: CheckFieldProps): JSX.Element;
@@ -109,6 +123,15 @@ export const clock: () => Readonly<{
 
 // @public (undocumented)
 export function CloseIcon(): JSX.Element;
+
+// @public
+export type Commitment = {
+    kind: 'class';
+    name: string;
+} | {
+    kind: 'shift';
+    employer: string;
+};
 
 // @public
 export function completeStructured<T>(modId: string, request: StructuredRequest, options?: {
@@ -183,6 +206,7 @@ export const dealt: (startDelay: number, each?: number) => Variants;
 export function defaultBlockText(id: TextBlockId, settings: {
     lessNsfwText: boolean;
     scenePersona?: string;
+    readerPronouns?: ReaderPronouns;
 }): string;
 
 // @public
@@ -229,6 +253,23 @@ export interface EmojiToolProps {
 // @public
 export interface EndingChoice extends WayOn {
     label: string;
+}
+
+// @public (undocumented)
+export interface ExternalSceneTurn {
+    // (undocumented)
+    actions: readonly string[];
+    // (undocumented)
+    deferSave?: boolean;
+    id: number;
+    // (undocumented)
+    lines: readonly {
+        charId: string;
+        emotion: Emotion;
+        text: string;
+    }[];
+    // (undocumented)
+    participants: readonly string[];
 }
 
 // @public
@@ -279,10 +320,20 @@ export function formatNumericGameDate(date: number, season: Season): string;
 export function formatShortGameDate(date: number, season: Season): string;
 
 // @public
-export function gameFacts(): {
+export function freeForInvitation(id: string): boolean;
+
+// @public (undocumented)
+export interface GameFacts {
+    // (undocumented)
     playthroughId: string | null;
+    // (undocumented)
     readerName: string;
-};
+    // (undocumented)
+    readerPronouns: ReaderPronouns;
+}
+
+// @public
+export function gameFacts(): GameFacts;
 
 // @public
 export interface GameMenuItemProps {
@@ -313,13 +364,59 @@ export function gestures(dead: boolean, hover: TargetAndTransition, tap: TargetA
 };
 
 // @public
+export function hasDesktopSurfaces(): boolean;
+
+// @public
 export function hasTexted(conversation: Conversation | undefined): boolean;
 
 // @public
 export function HeartIcon(input?: MarkProps): JSX.Element;
 
 // @public
+export function holdTurn(modId: string): Result<() => void>;
+
+// @public
 export function imageApiConfigured(): boolean;
+
+// @public
+export interface Interlude {
+    // (undocumented)
+    clock?: 'late-night';
+    // (undocumented)
+    lines: readonly string[];
+    // (undocumented)
+    rows: readonly InterludeRow[];
+}
+
+// @public
+export interface InterludeCtx {
+    // (undocumented)
+    from: {
+        date: number;
+        time: TimeSlot;
+    };
+    ledger: LedgerResponse | null;
+    // (undocumented)
+    semesterIndex: number;
+    // (undocumented)
+    to: {
+        date: number;
+        time: TimeSlot;
+    };
+}
+
+// @public
+export function interludeNow(): InterludeNow | null;
+
+// @public
+export interface InterludeRow {
+    card?: true;
+    // (undocumented)
+    label: string;
+    line?: string;
+    // (undocumented)
+    onPick: () => void;
+}
 
 // @public
 export function invoke<T>(modId: string, name: string, args: unknown[], options?: {
@@ -384,7 +481,7 @@ export function Locked(input: {
 export type ManualSaveOffer = 'open' | 'waiting' | 'none';
 
 // @public
-export function memoryLines(character: Character, memories: readonly CharMemory[], textMemory: CharMemory | undefined, season: Season): string[];
+export function memoryLines(character: Character, memories: readonly CharMemory[], textMemory: CharMemory | undefined, season: Season, reader?: ReaderPronouns): string[];
 
 // @public
 export interface ModalShell {
@@ -423,6 +520,10 @@ export interface ModDetailProps {
 
 // @public (undocumented)
 export interface ModHooks {
+    acceptLine?: (ctx: {
+        charId: string;
+        mine: boolean;
+    }) => string | undefined;
     advancedSettingsEntry?: ComponentType<ScreenSlotProps['advancedSettingsEntry']>;
     afterDmReply?: (ctx: {
         charId: string;
@@ -435,11 +536,22 @@ export interface ModHooks {
         reply: Readonly<Record<string, unknown>>;
     }) => void;
     afterSceneReply?: (ctx: SceneReplied) => void;
+    asleepNow?: (ctx: {
+        charId: string;
+        date: number;
+        time: TimeSlot;
+        opening?: {
+            weekend: boolean;
+            homeContacts: readonly string[];
+        };
+    }) => boolean;
     // (undocumented)
     bunnyboardPage?: BunnyboardPage;
     characterFromDraft?: (draft: Readonly<Record<string, unknown>>, ctx: {
         baseAppearance: readonly string[];
     }) => Partial<Character>;
+    chatListLights?: () => boolean;
+    chatsHeader?: ComponentType<ScreenSlotProps['chatsHeader']>;
     contactPostExtra?: ComponentType<ScreenSlotProps['contactPostExtra']>;
     contactTab?: ContactTab;
     conversationFoot?: ComponentType<ScreenSlotProps['conversationFoot']>;
@@ -464,11 +576,32 @@ export interface ModHooks {
     gameEntered?: () => void;
     gameMenuEntry?: ComponentType<ScreenSlotProps['gameMenuEntry']>;
     gameModals?: Record<string, ComponentType<GameModalProps>>;
+    hangoutCheck?: (ctx: {
+        charId: string;
+        startedBy: 'reader' | 'her';
+        date: number;
+        time: TimeSlot;
+    }) => boolean;
+    interludePreview?: (ctx: InterludeCtx) => {
+        at: 'from' | 'to';
+        clock?: 'late-night';
+    } | null;
+    keepSceneLedgerEntry?: (entry: Readonly<SceneLedgerEntry>) => boolean;
     landingTool?: ComponentType<ScreenSlotProps['landingTool']>;
     mapOverlay?: ComponentType<ScreenSlotProps['mapOverlay']>;
     messageAttachment?: ComponentType<ScreenSlotProps['messageAttachment']>;
     modDetail?: (mod: ModDef) => ComponentType<ModDetailProps> | undefined;
+    openingLook?: (ctx: {
+        date: number;
+        time: TimeSlot;
+        reply: Readonly<Record<string, unknown>>;
+    }) => OpeningLook | null;
+    optionControls?: Record<string, ComponentType<OptionControlProps>>;
     optionPreviews?: Record<string, ComponentType<OptionPreviewProps>>;
+    ownMeetupAsks?: (ctx: {
+        charId: string;
+        description: string;
+    }) => boolean;
     panelLayer?: ComponentType<ScreenSlotProps['panelLayer']>;
     phoneOverlay?: ComponentType<ScreenSlotProps['phoneOverlay']>;
     photosPageSection?: ComponentType<ScreenSlotProps['photosPageSection']>;
@@ -489,6 +622,27 @@ export interface ModHooks {
     };
     promptText?: PromptTextSpot;
     railButton?: ComponentType<ScreenSlotProps['railButton']>;
+    readerBooked?: (ctx: {
+        date: number;
+        time: TimeSlot;
+    }) => boolean;
+    readerPictureAction?: ComponentType<ReaderPictureActionProps>;
+    readReceipts?: () => boolean;
+    relaxLabel?: (ctx: {
+        date: number;
+        time: TimeSlot;
+    }) => string | undefined;
+    relaxLine?: (ctx: {
+        date: number;
+        time: TimeSlot;
+    }) => string | undefined;
+    relaxRows?: (ctx: {
+        date: number;
+        time: TimeSlot;
+    }) => readonly {
+        label: string;
+        onPick: () => void;
+    }[];
     requests?: {
         [S in keyof RequestSpots]?: (request: StructuredRequest, ctx: RequestSpots[S]) => StructuredRequest;
     };
@@ -509,6 +663,7 @@ export interface ModHooks {
     settingsSection?: ComponentType<ScreenSlotProps['settingsSection']>;
     settleSceneStats?: (resolved: SceneStats, settlement: SceneStatSettlement) => SceneStats;
     slotActivityAvailable?: (offer: SlotActivityOffer) => boolean;
+    slotInterlude?: (ctx: InterludeCtx) => Interlude | null;
     slotSettled?: (ctx: SlotSettled) => void;
     slotStatusLines?: (ctx: {
         nextSlot: number;
@@ -516,10 +671,16 @@ export interface ModHooks {
     stageLayer?: ComponentType<ScreenSlotProps['stageLayer']>;
     statActivities?: (stat: StatKey) => readonly SlotActivityOffer[];
     statFloor?: (key: StatKey) => number | undefined;
+    statusWords?: () => boolean;
     switchedOn?: (ctx: {
         atBoot: boolean;
     }) => void | Promise<void>;
+    textWhileBusy?: (ctx: {
+        charId: string;
+        commitment: Commitment;
+    }) => boolean;
     updatesTab?: UpdatesTab;
+    warnBeforeMeetup?: () => boolean;
 }
 
 // @public
@@ -564,13 +725,43 @@ export function noNsfwImages(): boolean;
 export const noteIn: Variants;
 
 // @public
+export function noteInThread(charId: string, text: string, at?: {
+    date: number;
+    time: TimeSlot;
+}): void;
+
+// @public
 export const npcRelationships: () => Readonly<NpcRelationshipMap> | undefined;
 
 // @public
 export function objectSchema(name: string, required: readonly string[], properties: Record<string, unknown>): StructuredRequest['schema'];
 
 // @public
+export interface OpeningLook {
+    // (undocumented)
+    cast?: readonly string[];
+    // (undocumented)
+    room?: {
+        kind: 'herRoom' | 'hisRoom';
+        charId: string;
+    };
+    // (undocumented)
+    until?: number;
+}
+
+// @public
 export function openPanel(id: string, arg?: string): boolean;
+
+// @public
+export function openSceneExchange(modId: string): SceneExchange | null;
+
+// @public
+export interface OptionControlProps {
+    // (undocumented)
+    on: boolean;
+    // (undocumented)
+    optionId: string;
+}
 
 // @public
 export interface OptionPreviewProps {
@@ -652,7 +843,10 @@ export const press: TargetAndTransition;
 export const profileImageUrl: (id: string) => string | undefined;
 
 // @public
-export function profileLines(character: Character, flags: CharFlags, castSize?: number): string[];
+export function profileLines(character: Character, flags: CharFlags, attractionOrCastSize?: Attraction | number, castSize?: number): string[];
+
+// @public
+export function profileUrl(charId: string, version?: number, staged?: boolean): string;
 
 // @public
 export const PROMPT_BLOCKS: readonly PromptBlock[];
@@ -702,7 +896,9 @@ export interface PromptSpots {
         date: number;
         time: TimeSlot;
     };
-    'slot-posts': Record<string, never>;
+    'slot-posts': {
+        posters?: readonly Character[];
+    };
     'slot-reach-outs': {
         character: Character;
         info: CharInfo;
@@ -729,6 +925,7 @@ export interface PromptSpots {
 export interface PromptState {
     addedNotices?: readonly AddedNotice[];
     affection?: Record<string, number>;
+    ages?: Readonly<Record<string, number>>;
     backFromBreak?: readonly string[];
     backgrounds: BackgroundSets;
     bg: string | null;
@@ -777,7 +974,10 @@ export interface PromptState {
     projectClass: string | null;
     projectRecap?: readonly ClassMeetingRecap[];
     projectScene?: ProjectSceneContext;
+    readerPronouns: ReaderPronouns;
     receivedGift?: ReceivedGift;
+    redraft?: boolean;
+    romance: RomanceSetting;
     roomReady: Record<string, boolean>;
     roster: readonly Character[];
     sceneEvent?: SceneEvent;
@@ -790,11 +990,14 @@ export interface PromptState {
     stats?: PlayerStats;
     // (undocumented)
     storyMemory?: StorySnapshot;
+    subjectTags?: readonly string[];
+    subjectTagsByGender?: Readonly<Record<Gender, readonly string[]>>;
     textEdits?: TextEditSet;
     textedWith?: readonly string[];
     textingSummaries?: Record<string, string[]>;
     // (undocumented)
     time: TimeSlot;
+    transferEntrances?: readonly TransferEntrance[];
     upcomingPlans?: Record<string, string[]>;
     visitJobId: string | null;
     weather?: readonly Weather[];
@@ -827,6 +1030,24 @@ export interface RailSeatProps {
 
 // @public
 export function reachTurn(): boolean;
+
+// @public
+export type ReaderCommitment = Commitment | {
+    kind: 'plan';
+    with: readonly string[];
+};
+
+// @public
+export function readerCommitment(date: number, time: TimeSlot): ReaderCommitment | null;
+
+// @public
+export interface ReaderPictureActionProps {
+    offer: (picture: Blob) => Promise<void>;
+    // (undocumented)
+    place: 'game' | 'new-game';
+    // (undocumented)
+    theme: ScreenTheme;
+}
 
 // @public
 export const readerPromptText: () => string | undefined;
@@ -877,11 +1098,7 @@ export interface RecordWriteOptions {
 export function registerHooks(modId: string, hooks: ModHooks): void;
 
 // @public
-export function relationshipLines(character: Character, flags: CharFlags, nameKnown: boolean, affection: number, progress: RelationshipProgress | undefined, stats?: PlayerStats, medium?: RelationshipMedium, mood?: {
-    date: number;
-    offset: number;
-    sick?: boolean;
-}, attractionGate?: boolean): string[];
+export function relationshipLines(character: Character, flags: CharFlags, nameKnown: boolean, affection: number, progress: RelationshipProgress | undefined, context?: RelationshipContext | PlayerStats, legacyMedium?: RelationshipMedium, legacyMood?: RelationshipContext['mood'], legacyAttractionGate?: boolean): string[];
 
 // @public
 export interface RelationshipMedium {
@@ -897,6 +1114,7 @@ export interface RequestSpots {
     // (undocumented)
     'slot-intro': {
         input: SlotIntroInput;
+        ledger: LedgerResponse | null;
     };
     // (undocumented)
     dm: PromptSpots['dm'] & {
@@ -980,6 +1198,9 @@ export interface SaveFieldSpec<T> {
 export function sayInScene(modId: string, text: string, options?: SceneLineOptions): boolean;
 
 // @public
+export function scene(): SceneView | null;
+
+// @public
 export const sceneActive: () => boolean;
 
 // @public
@@ -1003,6 +1224,45 @@ export interface SceneDividerProps {
     // (undocumented)
     word: DividerWord;
 }
+
+// @public (undocumented)
+export interface SceneExchange {
+    append(turn: ExternalSceneTurn): boolean;
+    close(): void;
+    current(): boolean;
+    flush(): void;
+}
+
+// @public (undocumented)
+export interface SceneExchangeContext {
+    // (undocumented)
+    onScreen: (string | null)[];
+    // (undocumented)
+    people: Array<{
+        id: string;
+        profile: Pick<Character, 'charId' | 'firstName' | 'lastName' | 'personality' | 'behavior' | 'backstory' | 'likes' | 'dislikes'> & {
+            gender: Gender;
+        };
+        relationship: Pick<CharInfo, 'memories' | 'flags' | 'nameKnown' | 'notes'> & {
+            disposition?: Disposition;
+        };
+    }>;
+    // (undocumented)
+    reader: string;
+    // (undocumented)
+    scene: {
+        kind: 'creator' | 'story';
+        location: string | null;
+        summary: string | null;
+        readerBio: string;
+        readerPronouns: ReaderPronouns;
+        premise?: string;
+        relationships?: NpcRelationshipMap;
+    };
+}
+
+// @public
+export function sceneExchangeContext(): SceneExchangeContext;
 
 // @public
 export function sceneField<T>(modId: string, spec: SceneFieldSpec<T>): SceneFieldHandle<T>;
@@ -1030,6 +1290,18 @@ export interface SceneInputLayout {
 }
 
 // @public
+export type SceneLedgerEntry = {
+    kind: 'memory';
+    value: NonNullable<LedgerResponse['memories']>[number];
+} | {
+    kind: 'event';
+    value: NonNullable<LedgerResponse['events']>[number];
+} | {
+    kind: 'act';
+    value: NonNullable<LedgerResponse['acts']>[number];
+};
+
+// @public
 export interface SceneLineOptions {
     charId?: string;
     expression?: Emotion;
@@ -1045,6 +1317,7 @@ export interface ScenePanelProps {
 
 // @public
 export interface ScenePlay {
+    creator?: boolean;
     // (undocumented)
     Panel: ComponentType<ScenePanelProps>;
     // (undocumented)
@@ -1091,6 +1364,42 @@ export interface SceneStatSettlement {
     ledger: LedgerStats | undefined;
 }
 
+// @public
+export function sceneSuggestionsPaused(): boolean;
+
+// @public
+export interface SceneView {
+    readonly active: boolean;
+    readonly activity: Readonly<SlotActivity> | null;
+    readonly atTurn: boolean;
+    readonly background: string | null;
+    readonly busy: boolean;
+    readonly canInterject: boolean;
+    readonly cast: readonly string[];
+    readonly classCode: string | null;
+    readonly created: boolean;
+    readonly ending: boolean;
+    readonly failed: boolean;
+    readonly jobId: string | null;
+    readonly line: SceneViewLine | null;
+    readonly lines: readonly SceneViewLine[];
+    readonly location: string | null;
+    readonly over: boolean;
+    readonly present: readonly string[];
+    readonly projectClass: string | null;
+    readonly quiz: boolean;
+    readonly replay: boolean;
+    readonly resolved: boolean;
+    readonly scripted: ScriptedSlot | null;
+    readonly stage: readonly (string | null)[];
+}
+
+// @public
+export interface SceneViewLine {
+    readonly speaker: string;
+    readonly text: string;
+}
+
 // @public (undocumented)
 export type ScreenSlot = keyof ScreenSlotProps;
 
@@ -1100,6 +1409,10 @@ export interface ScreenSlotProps {
     advancedSettingsEntry: {
         theme: ScreenTheme;
         busy: boolean;
+    };
+    // (undocumented)
+    chatsHeader: {
+        theme: 'day' | 'night';
     };
     // (undocumented)
     contactPostExtra: {
@@ -1184,6 +1497,9 @@ export interface ScreenSlotProps {
 export type ScreenTheme = 'day' | 'night';
 
 // @public
+export type ScriptedSlot = 'orientation' | 'graduation';
+
+// @public
 export function SelectField(input: SelectFieldProps): JSX.Element;
 
 // @public (undocumented)
@@ -1212,6 +1528,15 @@ export interface SelectFieldProps {
 }
 
 // @public
+export function sendLateText(charId: string, texts: readonly string[], options?: {
+    at?: {
+        date: number;
+        time: TimeSlot;
+    };
+    run?: object;
+}): string[];
+
+// @public
 export function SentText(input: {
     text: string;
     big?: boolean;
@@ -1225,6 +1550,9 @@ export interface SentTextSpot {
         big?: boolean;
     }>;
 }
+
+// @public
+export function setSceneSuggestionsPaused(modId: string, active: boolean): void;
 
 // @public
 export const SETTING = "VENUS UNIVERSITY (VU)\nMotto: Concordia et Prosperitas | Founded 2014 by Frederic Thorne | 6k Student Population.\n\nVenus University is a private megacampus built to maximize social connection. It admits students by a controversial lottery draw and funds a robust financial aid program off a seemingly bottomless endowment. The campus blends classical and ultra-modern architecture and walls itself off from the noisy city with lush gardens. Towering statues of Roman gods mark it: Venus in the quad, Jupiter at the North Entrance, Pluto at the South. Roads are paved with colored stone for navigation and purpose-built to be long and winding. The two major roads are the Gold Road, which links Jupiter and Pluto, and the Rose Road, which passes Venus and links the academic and residential areas. \"Meet me where Gold crosses Rose\" was cemented in national lingo by a romance film shot here called \"Love Between Gods\".\n\nCampus: Venus Quad (Concord Fountain), Agora (food court, study pods), Pino-Cola Lounge (games, study desks), Kendall Library, Whitman Greenhouse, Thorne Auditorium (concert hall, practice rooms, recording studios), Palaestra Stadium (gym, pool, turf, track).\nHousing: Elysium Village (upperclassmen townhouses), Lowrises 1 to 5 (anyone). All rooms are single-occupancy with shared facilities: no roommates.\nStudent government: VSA, split into CAPC (decor, plants) and SEB (events, mixers).\nSocial App: Bunnyboard.\n\nVERIDAN, USA\nRiver City (the Silk River) | Always Spring | 300k Population | Transit: The Loop electric tram.\n\nNineteenth-century textile money built Veridan, but its mills died in the 1970s and it coasted downhill until Thorne planted VU here in 2014, triggering an investment boom that delighted some longtime residents and enraged others. Sheltered by the river valley, it sits in a near-perpetual spring that meteorologists still can't explain properly.\n\nDistricts: Stanchion Street ($), Downtown ($$), Promenade ($$$).\nStanchion: BTB Arcade, Stalestein Bar (and stage), Hotel DREAMS (love hotel), Freights Books & Records, Pastel Palace (sweets), CuteTea, Eastern Buffet.\nDowntown: Green Hill Park, Lotterdale Market, Reserve Bank Cafe, Bobby's Diner, SpringMart, Fast Eats, Pier 44 Amusement Park.\nPromenade: Riverside Mall, Aquarium at Riverside, Future Cinema, Selkie Beach, Club Apogee, Lumiere Fusion (fine dining), Veridan Museum of Art.";
@@ -1247,6 +1575,7 @@ export function slotHalf(time: TimeSlot): 'day' | 'night';
 
 // @public
 export interface SlotIntroInput {
+    ages?: Readonly<Record<string, number>>;
     askers: readonly IntroAsker[];
     backgroundLore?: readonly string[];
     backOnCampus?: number;
@@ -1258,13 +1587,20 @@ export interface SlotIntroInput {
     homecomingVisitor?: string;
     leavers: readonly IntroLeaver[];
     lessNsfwText: boolean;
+    newTransfers?: number;
+    npcRelationships: NpcRelationshipMap;
     occasionLeadUps?: readonly string[];
     occasions: readonly Occasion[];
     opening: string;
+    // (undocumented)
+    owedReplies?: readonly IntroOwedReply[];
+    people: readonly Character[];
     playthroughId: string;
     posters: readonly IntroPoster[];
     reachOuts: readonly IntroReachOut[];
+    readerPronouns: ReaderPronouns;
     recent: readonly string[];
+    romance: RomanceSetting;
     rumorPlace?: LoreEntry;
     season: Season;
     secretBudget?: number;
@@ -1286,8 +1622,22 @@ export interface SlotSettled {
     before: ReturnType<typeof useGameStore.getState>;
     // (undocumented)
     closingCast: readonly Character[];
+    lateNight?: {
+        from: {
+            date: number;
+            time: TimeSlot;
+        };
+        to: {
+            date: number;
+            time: TimeSlot;
+        };
+    };
     // (undocumented)
     ledger: LedgerResponse | null;
+    ownMeetupsLapsed?: readonly {
+        charId: string;
+        description: string;
+    }[];
 }
 
 // @public
@@ -1295,6 +1645,9 @@ export function spaced(lines: readonly string[]): string[];
 
 // @public
 export function spriteUrl(charId: string, value: SpriteRef, version?: number, staged?: boolean): string;
+
+// @public
+export function startInvitedScene(modId: string, id: string, action: string, initialize: () => void, eligible?: () => boolean): Promise<void>;
 
 // @public
 export function submitAction(action: string, gift?: boolean, preset?: Verdict,
@@ -1327,6 +1680,9 @@ export const subscribeFeedReadThrough: (onChange: () => void) => () => void;
 export function subscribeImageApiConfigured(onChange: () => void): () => void;
 
 // @public
+export function subscribeInvitations(listener: () => void): () => void;
+
+// @public
 export function subscribeLocalImageSource(onChange: () => void): () => void;
 
 // @public
@@ -1356,7 +1712,16 @@ export function subscribeRosterIds(onChange: () => void, options?: {
 }): () => void;
 
 // @public
+export function subscribeScene<T>(onChange: () => void, select?: (view: SceneView | null) => T): () => void;
+
+// @public
 export const subscribeSceneActive: (onChange: () => void) => () => void;
+
+// @public
+export function subscribeSceneSuggestionsPaused(listener: () => void): () => void;
+
+// @public (undocumented)
+export function subscribeSceneTurns(listener: () => void): () => void;
 
 // @public
 export function takeTurnFromReply(): boolean;
@@ -1411,6 +1776,9 @@ export interface TextFieldProps {
 
 // @public
 export interface TextingPromptState {
+    ages?: Readonly<Record<string, number>>;
+    asleep?: true;
+    away?: TimeSlot;
     breakthrough?: BreakthroughState;
     calendar: SemesterCalendar;
     charCompanions?: NpcCompanions;
@@ -1420,20 +1788,38 @@ export interface TextingPromptState {
     classes: Record<string, ClassEntry>;
     classRosters: Readonly<Record<string, ClassRoster>>;
     // (undocumented)
+    commitment?: Commitment;
+    // (undocumented)
     date: number;
     // (undocumented)
     exCharacterDynamics?: CharacterDynamics;
     globalTextEdits?: TextEdits<GlobalTextId>;
+    graduating?: readonly string[];
+    heldPlan?: string;
+    heldUntil?: {
+        date: number;
+        time: TimeSlot;
+    };
     history: GameHistory;
     historyLimit?: number;
     homecomingVisitor?: string;
+    lateNight?: {
+        date: number;
+        time: TimeSlot;
+    };
     lorebook: readonly BookEntry[];
     memoryBudget: number;
     npcRelationships: NpcRelationshipMap;
     playerJob: JobState | null;
     playerSchedule: Record<number, string>;
+    readerPronouns: ReaderPronouns;
+    romance: RomanceSetting;
     roster: readonly Character[];
     secretBudget?: number;
+    sharedClass?: {
+        name: string;
+        attended: boolean;
+    };
     springBreakAway?: readonly string[] | null;
     stats?: PlayerStats;
     // (undocumented)
@@ -1539,10 +1925,7 @@ export const useFeed: (id: string) => readonly Readonly<SocialPost>[];
 export const useFeedReadThrough: () => number | undefined;
 
 // @public
-export function useGameFacts(): {
-    playthroughId: string | null;
-    readerName: string;
-};
+export function useGameFacts(): GameFacts;
 
 // @public (undocumented)
 export function useImageApiConfigured(): boolean;
@@ -1589,6 +1972,9 @@ export function useRosterIds(options?: {
 export function useSafePoint(): ManualSaveOffer;
 
 // @public
+export function useScene<T>(select: (view: SceneView | null) => T): T;
+
+// @public
 export const useSceneActive: () => boolean;
 
 // @public
@@ -1598,7 +1984,13 @@ export function useSceneInput(layout: SceneInputLayout | null): void;
 export function useScenePersona(): string | undefined;
 
 // @public
+export function useSceneSuggestionsPaused(): boolean;
+
+// @public
 export function useSfxGain(): number;
+
+// @public
+export function useSpriteVersion(charId: string | null | undefined): number;
 
 // @public
 export function useViewingThread(): string | null;

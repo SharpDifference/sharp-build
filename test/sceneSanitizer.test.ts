@@ -855,6 +855,23 @@ describe('the crush standards line', () => {
     expect(memoryStatusLines(scene, CLEARS, [], [], [])).toHaveLength(2)
     expect(useGameStore.getState().charInfo.a.crushHint).toBeUndefined()
   })
+
+  it('keeps the payoff owed while she is dating somebody, and pays it once she has a crush', () => {
+    memoryStatusLines(scene, NOBODY, [], [], [])
+    const owed = useGameStore.getState().charInfo.a.crushHint
+    // Together since the scene's own day, so in the honeymoon: her odds are nothing.
+    useGameStore.setState({ npcRelationships: { 'a|b': { affinity: 5, dating: 7 } } })
+
+    expect(memoryStatusLines(scene, CLEARS, [], [], [])).toHaveLength(2)
+    expect(useGameStore.getState().charInfo.a.crushHint).toBe(owed)
+
+    const info = useGameStore.getState().charInfo.a
+    useGameStore.setState({
+      charInfo: { a: { ...info, flags: { ...(info.flags ?? emptyFlags()), hasCrush: true } } }
+    })
+    expect(memoryStatusLines(scene, CLEARS, [], [], []).at(-1)?.text).toContain('interest...')
+    expect(useGameStore.getState().charInfo.a.crushHint).toEqual({ met: true })
+  })
 })
 
 /**
@@ -941,7 +958,7 @@ describe('the threesome fold', () => {
   })
 
   // Idempotent under the boundary replay, like everything else the fold does:
-  // `harem` only ever sets, so a second pass reaches the same flags.
+  // a group act only ever sets `harem`, so a second pass reaches the same flags.
   it('reaches the same flags on a replayed boundary', () => {
     const ledger: LedgerResponse = {
       memories: [],
@@ -961,6 +978,20 @@ describe('the threesome fold', () => {
  * projection and apply stop agreeing, the opening describes a girl the save then contradicts.
  */
 describe('projectLedger', () => {
+  it("keeps a held night's third-person memories on the day being settled", () => {
+    useGameStore.setState({ date: 8, chars: ['a'], charInfo: { a: charInfo() } })
+    const ledger: LedgerResponse = {
+      memories: [{ charKey: 'sarah_rose', type: 'liked', desc: 'the reader lent her notes' }],
+      textMemories: [{ charKey: 'sarah_rose', type: 'loved', desc: 'the reader texted after class' }]
+    }
+    const projected = projectLedger(useGameStore.getState().charInfo, ledger, 7)
+    applyLedger(ledger, 7)
+    const actual = useGameStore.getState().charInfo.a
+    expect(actual.memories).toEqual(projected.scene.a.memories)
+    expect(actual.memories[0]).toMatchObject({ date: 7, desc: 'the reader lent her notes' })
+    expect(actual.textMemory).toMatchObject({ date: 7, desc: 'the reader texted after class' })
+  })
+
   it('reaches exactly what the boundary will bank, for every kind of row at once', () => {
     useGameStore.setState({
       // A roster, so the dating pass the two seams share has somebody to fold over.

@@ -4,7 +4,7 @@ const mod: ModDef = {
   id: 'emoji-extended',
   name: 'Emoji Extended',
   author: 'naudh1r',
-  version: '1.0.0',
+  version: '1.0.0', game: '>=0.9.2 <=0.9.4',
   scope: 'anytime',
   defaultOn: false,
   blurb:

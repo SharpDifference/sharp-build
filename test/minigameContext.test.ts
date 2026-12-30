@@ -1,5 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Character, StructuredRequest } from '@shared/types'
+import { miniGamesReady } from './fixtures/miniGamesKit'
 vi.mock('../src/renderer/minigames/MiniGamePanel', () => ({ MiniGamePanel: () => null }))
 vi.mock('../src/renderer/minigames/MiniGameSeat', () => ({ MiniGameSeat: () => null }))
 vi.mock('../src/renderer/minigames/PackPage', () => ({ PackPage: () => null }))
@@ -13,6 +14,8 @@ import '../src/renderer/modEntries/mini-games'
 
 // The kit's renderer entry loads the game's stores; these tests take each name from its own module.
 vi.mock('@vx/modkit/renderer', async () => (await import('./fixtures/miniGamesKit')).miniGamesKit())
+vi.mock('../src/renderer/stores/gameLoop', () => ({ submitAction: vi.fn(), takeTurnFromReply: vi.fn(() => false) }))
+beforeAll(miniGamesReady)
 const cast = [{charId:'a',firstName:'Ana',lastName:'Seo'}, {charId:'b',firstName:'Bea',lastName:'Seo'}] as Character[]
 const transcript = [{speaker:'reader',text:'Hello'}, {speaker:'ana_seo',text:'Darts?'}]
 function request(action: string) {
@@ -101,6 +104,16 @@ describe('compact scene game context',()=>{
  it('rejects fabricated game/location pairs from the model',()=>{
   request('Hello'); reply({minigameInvite:{game:'darts',location:'selkie_beach'}})
   expect(keptInvitation()).toBeNull()
+ })
+ it('the turn that reports a result cannot start the game again',()=>{
+  const text='You play Darts with Ana and win.'
+  useTableStore.setState({played:{text,brief:['MINI-GAME RESULT']}})
+  const r=request(text)
+  expect(properties(r)).not.toHaveProperty('minigame')
+  reply({minigame:{play:'darts',with:{ana_seo:'in',bea_seo:'out'},stake:'',options:{}}})
+  expect(useTableStore.getState().agreed).toBeNull()
+  // His own words naming the game afterwards still do.
+  expect(properties(request('Another game of darts?'))).toHaveProperty('minigame')
  })
  it('scene closing cannot retain an invitation or launch a match',()=>{
   request('Darts?'); reply({minigameInvite:{game:'darts',location:'pino_cola_lounge'},minigame:{play:'darts',with:{ana_seo:'in',bea_seo:'in'}}},true)

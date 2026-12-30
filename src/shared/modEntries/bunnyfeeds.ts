@@ -4,16 +4,22 @@ const mod: ModDef = {
   id: 'bunnyfeeds',
   name: 'Bunnyfeeds',
   author: 'naudh1r',
-  version: '1.1.3',
+  version: '1.2.0', game: '>=0.9.2 <=0.9.4',
   scope: 'anytime',
   defaultOn: false,
   blurb:
-    "Comment on your friends' posts on Bunnyboard. She replies in her own words, her friends and other students join the conversation, and she remembers what you said. Girls also comment on each other's posts, and Notifications under Updates lists every answer to you. Costs a little extra AI each time you close the phone after commenting; just scrolling is free.",
+    "Comment on your friends' posts on Bunnyboard. They reply in their own words, their friends and other students join the conversation, and they remember what you said. They also comment on each other's posts, and Notifications under Updates lists every answer to you. After a scene, someone who was there may post about you and tag you, and whoever cares fights it out underneath. Each comment or reply you send costs one extra AI call. Just scrolling is free.",
   options: [
     {
       id: 'announce',
       label: 'Announce feed memories',
-      hint: 'Off, the closing no longer says what she made of your comments; she still remembers it.',
+      hint: 'Off, the closing no longer says what they made of your comments. They still remember it.',
+      default: true
+    },
+    {
+      id: 'posts-about-you',
+      label: 'Posts about you',
+      hint: "Off, nobody posts about you after a scene or fights over you in the comments. A photo you're in can still tag you.",
       default: true
     },
     // One of these is on at a time: the store turns the others off.
@@ -41,7 +47,7 @@ const mod: ModDef = {
     {
       id: 'faces-monogram',
       label: 'Monogram',
-      hint: 'The first letter of her handle.',
+      hint: 'The first letter of their handle.',
       default: false,
       group: 'faces'
     },
@@ -57,10 +63,10 @@ const mod: ModDef = {
     {
       id: 'faces',
       label: 'Faces of other students',
-      hint: 'What a student who is not one of the girls shows as under posts. Each keeps the same face wherever she comments.'
+      hint: 'What a student who is not one of the characters shows as under posts. Each keeps the same face wherever they comment.'
     }
   ],
   offNote:
-    'Off, you cannot comment and the threads under posts are hidden. Threads and what she remembered are kept, and come back when it is on again.'
+    'Off, you cannot comment and the threads under posts are hidden. Threads and what they remembered are kept, and come back when it is on again.'
 }
 export default mod

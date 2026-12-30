@@ -1,31 +1,37 @@
 import { access, mkdir, mkdtemp, rm } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import type { IpcMainInvokeEvent } from 'electron'
+import type { InvokeContext } from '@vx/modkit/main'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { character } from './fixtures'
 
 let root = ''
-const mocks = vi.hoisted(() => ({ render: vi.fn() }))
+const mocks = vi.hoisted(() => ({ render: vi.fn(), send: vi.fn(), complete: vi.fn() }))
 vi.mock('electron', () => ({
-  app: { isPackaged: false, getAppPath: () => root, getPath: () => root }
+  app: { isPackaged: false, getAppPath: () => root, getPath: () => root },
+  BrowserWindow: { getAllWindows: () => [{ isDestroyed: () => false, webContents: { send: mocks.send } }] }
 }))
 vi.mock('@vx/modkit/main', async original => ({
-  ...await original<typeof import('@vx/modkit/main')>(), renderComfyImage: mocks.render
+  ...await original<typeof import('@vx/modkit/main')>(), renderComfyImage: mocks.render,
+  completeModStructured: mocks.complete
 }))
-const { registerPhotoIpc } = await import('../src/main/photoIpc')
+vi.mock('../src/shared/photoScene', async original => ({
+  ...await original<typeof import('../src/shared/photoScene')>(), scenePhotoRequest: () => ({})
+}))
+vi.mock('../src/shared/photoAftermath', async original => ({
+  ...await original<typeof import('../src/shared/photoAftermath')>(), aftermathPhotoRequest: () => ({})
+}))
+const { photoInvocations } = await import('../src/main/photoIpc')
 const girl = character({ charId: 'photo-cancel-test' })
 const file = 'sarah_chat_001.png'
 const PNG = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])
-const handlers = new Map<string, (...args: unknown[]) => Promise<unknown>>()
-registerPhotoIpc((channel, handler) => { handlers.set(channel, handler as never) })
-const sender = { isDestroyed: () => false, send: vi.fn() }
-const event = { sender } as unknown as IpcMainInvokeEvent
-const generate = (id = '1', seed = 1) => handlers.get('comfy:generatePhoto')!(
+const handlers = photoInvocations()
+const event: InvokeContext = { id: 'photo-feature', senderId: 1, signal: new AbortController().signal }
+const generate = (id = '1', seed = 1) => handlers.generate(
   event, id, girl, 'everyday', 'At the cafe', file, { seed }
-)
+) as Promise<string>
 const drop = (options?: { cancelOnly?: boolean; replacement?: string }) =>
-  handlers.get('comfy:dropPhoto')!(event, '1', girl.charId, file, options)
+  handlers.drop(event, '1', girl.charId, file, options) as Promise<void>
 const exists = (id = '1') => access(join(root, 'data', 'saves', id,
   'mod-data', 'photo-feature', girl.charId, file)).then(() => true, () => false)
 let finish: ((bytes: Uint8Array) => void) | undefined
@@ -36,7 +42,7 @@ beforeEach(async () => {
   for (const pid of ['1', '2']) await mkdir(join(root, 'data', 'saves', pid), { recursive: true })
   finish = undefined
   signal = undefined
-  sender.send.mockReset()
+  mocks.send.mockReset()
   mocks.render.mockReset().mockImplementationOnce(async (_owner, _request, options) => {
     signal = options.signal
     return new Promise<Uint8Array>(resolve => { finish = resolve })
@@ -92,10 +98,10 @@ it('forwards early render progress from the hook to the requesting window', asyn
     return PNG
   })
   await generate()
-  expect(sender.send).toHaveBeenCalledWith('jobs:progress', expect.objectContaining({
+  expect(mocks.send).toHaveBeenCalledWith('jobs:progress', expect.objectContaining({
     group: girl.charId, key: `photo:1:${file}`, status: 'running', step: 'Rendering'
   }))
-  expect(sender.send).toHaveBeenCalledWith('jobs:progress', expect.objectContaining({ status: 'done' }))
+  expect(mocks.send).toHaveBeenCalledWith('jobs:progress', expect.objectContaining({ status: 'done' }))
 })
 
 it('cancels a lead before it submits the graph to the kit', async () => {
@@ -105,4 +111,20 @@ it('cancels a lead before it submits the graph to the kit', async () => {
   await failed
   expect(mocks.render).not.toHaveBeenCalled()
   expect(await exists()).toBe(false)
+})
+
+it.each(['scene-photo', 'aftermath-photo'])('keeps the %s answer out of the console, which the app log mirrors', async name => {
+  const marker = 'velvet-lantern-7341'
+  const answer = { ok: true, data: { photo: true, caption: marker, moment: marker } }
+  mocks.complete.mockResolvedValueOnce(answer)
+  const methods = ['log', 'info', 'warn', 'error', 'debug'] as const
+  const spies = methods.map(method => vi.spyOn(console, method).mockImplementation(() => {}))
+  try {
+    await expect(handlers[name](event, {})).resolves.toEqual(answer)
+    const written = spies.flatMap(spy => spy.mock.calls).map(args => args.map(arg =>
+      typeof arg === 'string' ? arg : JSON.stringify(arg)).join(' '))
+    expect(written.filter(line => line.includes(marker))).toEqual([])
+  } finally {
+    for (const spy of spies) spy.mockRestore()
+  }
 })

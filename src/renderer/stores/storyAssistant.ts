@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
+import { genderOf, readerPronounsOf } from '@shared/gender'
 import { STAT_ATTRACTIONS } from '@shared/playerStats'
-import { loveLifeBlurb } from '@shared/relationship'
+import { attractionInPlay, loveLifeBlurb } from '@shared/relationship'
 import { memoryBudgetFor } from '@shared/settingsRules'
 import {
   cancelCalls,
@@ -9,7 +10,10 @@ import {
   isOrientationSlot,
   lessNsfwText,
   modState,
-  useModOption
+  sceneSuggestionsPaused,
+  subscribeSceneSuggestionsPaused,
+  useModOption,
+  useSceneSuggestionsPaused
 } from '@vx/modkit/renderer'
 import {
   affectionFor,
@@ -49,6 +53,7 @@ import { useGameStore } from './gameStore'
 import { settingNow } from './lorebookStore'
 import { replyRowOfferOf } from './loop/playback'
 import { memoryBudgetsNow, reader, sceneSoFar, secretBudgetNow } from './loop/promptState'
+import { agesNow } from './timetable'
 
 type GameState = ReturnType<typeof useGameStore.getState>
 
@@ -71,7 +76,9 @@ function assistantSeatOf(s: GameState): AssistantSeat {
 
 /** {@link assistantSeatOf} for a component, kept current as the game moves. */
 export function useAssistantSeat(): AssistantSeat {
-  return useGameStore(assistantSeatOf)
+  const paused = useSceneSuggestionsPaused()
+  const seat = useGameStore(assistantSeatOf)
+  return paused ? 'gone' : seat
 }
 
 /** Whether the scene has lines on it yet. */
@@ -160,9 +167,11 @@ interface AssistantState {
   failed: { point: ScenePoint; question: string; group: string; message: string } | null
 }
 
+const EMPTY_ASSISTANT = Object.freeze({ read: null, asking: null, failed: null })
+
 /** Story Assistant's state; nothing of it is saved, and a game entered or left starts it over. */
 const assistant = modState<AssistantState>(STORY_ASSISTANT, {
-  initial: { read: null, asking: null, failed: null },
+  initial: EMPTY_ASSISTANT,
   lifetime: 'game'
 })
 
@@ -182,18 +191,20 @@ function assistantNowOf(state: AssistantState, game: GameState): AssistantNow {
 
 /** {@link AssistantNow} as the stores stand this moment. */
 export function assistantNow(): AssistantNow {
+  if (sceneSuggestionsPaused()) return EMPTY_ASSISTANT
   return assistantNowOf(assistant.get(), useGameStore.getState())
 }
 
 /** {@link AssistantNow} for a component, kept current as either store moves. */
 export function useAssistantNow(): AssistantNow {
+  const paused = useSceneSuggestionsPaused()
   const state = assistant.use()
   // Each a field of its own, so the hook answers to the scene moving and nothing else.
   useGameStore((s) => s.currentSceneTranscript)
   useGameStore((s) => s.sceneSummaries)
   useGameStore((s) => s.loads)
   useGameStore((s) => s.playthroughId)
-  return assistantNowOf(state, useGameStore.getState())
+  return paused ? EMPTY_ASSISTANT : assistantNowOf(state, useGameStore.getState())
 }
 
 /** Cancels the call still out, if any; its answer is then dropped unseen. */
@@ -202,6 +213,11 @@ function cancelAssistant(): void {
   out = null
   if (assistant.get().asking) assistant.set({ ...assistant.get(), asking: null })
 }
+
+// Cancellation is synchronous with activity start, even with no assistant panel mounted.
+subscribeSceneSuggestionsPaused(() => {
+  if (sceneSuggestionsPaused()) cancelAssistant()
+})
 
 /**
  * Cancels a read under way that the scene has moved past, and leaving the game cancels any: for
@@ -262,41 +278,57 @@ function revealsOf(flags: CharFlags, affection: number): { traits: boolean; back
   }
 }
 
-/** A girl of the cast as the request may name her: by her first name once the reader has learned it. */
+/** A character of the cast as the request may name them: by first name once the reader has learned it. */
 function nameOf(game: GameState, character: Character): AssistantName {
   return {
     name: game.charInfo[character.charId]?.nameKnown ? character.firstName : null,
-    names: [character.firstName, character.lastName]
+    names: [character.firstName, character.lastName],
+    gender: genderOf(character)
   }
 }
 
-/** One girl in the scene as the player has been shown her, off her contact page's own rule. */
-function girlOf(game: GameState, character: Character, castSize: number, plans: string[]): AssistantGirl {
+/** One character in the scene as the player has been shown them, off their contact page's own rule. */
+function girlOf(
+  game: GameState,
+  character: Character,
+  castSize: number,
+  plans: string[],
+  age: number | undefined
+): AssistantGirl {
   const info = game.charInfo[character.charId]
   const flags = info?.flags ?? emptyFlags()
   const affection = affectionFor(info, game.date, character)
   const reveals = revealsOf(flags, affection)
-  const { name, names } = nameOf(game, character)
+  const { name, names, gender } = nameOf(game, character)
   const profile: string[] = []
   const record: string[] = []
   if (name !== null && flags.gaveContactInfo) {
     if (character.likes?.length) profile.push(`${name} likes: ${character.likes.join(', ')}.`)
     if (character.dislikes?.length) profile.push(`${name} dislikes: ${character.dislikes.join(', ')}.`)
-    if (reveals.traits) profile.push(`${name} likes guys with ${STAT_ATTRACTIONS[character.preferredStat]}.`)
+    if (reveals.traits) profile.push(`${name} is attracted to people with ${STAT_ATTRACTIONS[character.preferredStat]}.`)
     if (reveals.backstory && character.backstory?.trim()) profile.push(`Backstory: ${character.backstory.trim()}`)
-    const loveLife = loveLifeBlurb(character, flags)
+    const loveLife = loveLifeBlurb(character, flags, attractionInPlay(character, info, game.romance, game.playerPronouns))
     if (reveals.loveLife && loveLife) profile.push(`Love life: ${loveLife}`)
     const budget = memoryBudgetFor(memoryBudgetsNow(), castSize)
     record.push(
-      ...memoryLines(character, dedupedMemoriesFor(info).slice(-budget), info?.textMemory, game.calendar.season)
+      ...memoryLines(character, dedupedMemoriesFor(info).slice(-budget), info?.textMemory, game.calendar.season, game.playerPronouns)
     )
   }
   if (name !== null) {
-    record.push(...secretLines(info?.toldSecrets, secretBudgetNow()))
+    record.push(...secretLines(name, info?.toldSecrets, secretBudgetNow()))
     record.push(...notesLines(name, info?.notes))
     record.push(...plans)
   }
-  return { name, names, tag: relationshipTagOf(flags, affection), flags, profile, record }
+  return {
+    name,
+    names,
+    gender,
+    age,
+    tag: relationshipTagOf(flags, affection),
+    flags,
+    profile,
+    record
+  }
 }
 
 /** What one read of the scene is built from, off the store as it stands. */
@@ -307,13 +339,15 @@ function contextNow(question: string, choices: ChoiceCount): AssistantContext {
   const present = cast.filter((character) => !game.departed.includes(character.charId))
   // From the next slot on: a plan for this one is the scene being played.
   const plans = upcomingPlanLines(game.events, game.characters, globalSlotOf(game.date, game.time) + 1, season)
+  const ages = agesNow(present.map((character) => character.charId))
   const girls = present.map((character) =>
-    girlOf(game, character, present.length, plans[character.charId] ?? [])
+    girlOf(game, character, present.length, plans[character.charId] ?? [], ages[character.charId])
   )
   const known = girls.flatMap((girl) => (girl.name ? [girl.name] : []))
   return {
     setting: settingNow(),
     reader: reader(),
+    readerPronouns: readerPronounsOf(game),
     stats: game.stats,
     when: formatDateBanner(game.date, game.time, season),
     earlier: earlierSlots(game, known),
@@ -339,6 +373,7 @@ let asks = 0
  * the scene has moved, or after a later ask, is dropped unseen.
  */
 export async function askAssistant(question: string, choices: ChoiceCount): Promise<void> {
+  if (sceneSuggestionsPaused()) return
   cancelAssistant()
   const point = pointOf(useGameStore.getState())
   const asked = question.trim()

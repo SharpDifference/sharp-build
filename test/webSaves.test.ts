@@ -121,6 +121,21 @@ describe('manual saves', () => {
     })
   })
 
+  it('refuse a save whose held reply or chat clock is malformed, and read it once well formed', async () => {
+    const { playthroughId } = await saves.writeEnrollment(enrollment())
+    await saves.createPlaythrough(record(), draft(), playthroughId)
+    const base = draft()
+    const held = (heldReply: object): SaveDraft => ({ ...base, bunnyboard: { ...base.bunnyboard, conversations: {
+      mia: { charId: 'mia', messages: [], unread: 0, summary: null, heldReply }
+    } } } as SaveDraft)
+    await saves.writeManualSave(playthroughId, 3, held({}))
+    await expect(saves.readSave(playthroughId, 'manual03')).rejects.toMatchObject({ code: 'SAVE_MALFORMED' })
+    await saves.writeManualSave(playthroughId, 4, draft({ chatShownThrough: { date: Number.NaN, time: 0 } }))
+    await expect(saves.readSave(playthroughId, 'manual04')).rejects.toMatchObject({ code: 'SAVE_MALFORMED' })
+    await saves.writeManualSave(playthroughId, 5, held({ until: { date: 2, time: 0 }, firstPlayerId: 't', messageIds: [] }))
+    await expect(saves.readSave(playthroughId, 'manual05')).resolves.toMatchObject({ save: { saveId: 'manual05' } })
+  })
+
   it('stand for the playthrough when one was written last', async () => {
     const { playthroughId } = await saves.writeEnrollment(enrollment())
     await saves.createPlaythrough(record(), draft({ date: 1 }), playthroughId)
@@ -233,7 +248,13 @@ describe('deleting a playthrough', () => {
     await saves.createPlaythrough(record(), draft(), playthroughId)
     await saves.writeAutosave(playthroughId, draft())
     await saves.writeEndingArt(playthroughId, new Blob([new Uint8Array([1, 2, 3])]))
-    await saves.writeProfilePicture(playthroughId, new Blob([new Uint8Array([4, 5, 6])]))
+    await saves.writeProfilePicture(
+      playthroughId,
+      new Blob([new Uint8Array([4, 5, 6])]),
+      new Blob([new Uint8Array([7, 8, 9])]),
+      { x: 0, y: 0, width: 5, height: 6 }
+    )
+    expect(await saves.readProfileSource(playthroughId)).not.toBeNull()
 
     const other = await saves.writeEnrollment(enrollment())
     await saves.deletePlaythrough(playthroughId)
@@ -244,6 +265,7 @@ describe('deleting a playthrough', () => {
     expect((await saves.listSaves(playthroughId)).saves).toEqual([])
     expect(await saves.readEndingArt(playthroughId)).toBeNull()
     expect(await saves.readProfilePicture(playthroughId)).toBeNull()
+    expect(await saves.readProfileSource(playthroughId)).toBeNull()
   })
 
   it('takes its application with it', async () => {

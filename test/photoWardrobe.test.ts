@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { buildPhotoPrompt } from '../src/shared/photoPrompt'
-import { photoWardrobe, wardrobeLine, photoWardrobeFromGarment } from '../src/shared/photoWardrobe'
+import { buildDuoPhotoPrompt, buildPhotoPrompt, garmentTags } from '../src/shared/photoPrompt'
+import { photoWardrobe, photoWardrobeFromGarment } from '../src/shared/photoWardrobe'
 import type { Character } from '../src/shared/types'
 import { character } from './fixtures'
 
@@ -18,6 +18,38 @@ const drawn = (tier: 'everyday' | 'suggestive', caption: string): string =>
   buildPhotoPrompt(mina, tier, caption).positive
 
 describe('photoWardrobe', () => {
+  it('keeps everyday clothes with a swim accessory', () => {
+    const photo = drawn('everyday', 'holding a swim cap')
+    expect(photo).toContain('pink_cardigan')
+    expect(photo).not.toContain('white_bikini')
+  })
+
+  it('ignores just the garment in her hand when deciding what she wears', () => {
+    expect(drawn('everyday', 'holding a red lingerie set')).toContain('pink_cardigan')
+    for (const caption of ['Holding a bra, wearing a black dress', 'Wearing red lingerie']) {
+      expect(drawn('suggestive', caption)).not.toMatch(/pink_cardigan|pleated_skirt|gym_uniform|white_bikini/)
+    }
+  })
+
+  it('keeps a worn hoodie ahead of the activity in a pair', () => {
+    const pair = buildDuoPhotoPrompt(mina, character({ charId: 'b' }), 'everyday', 'playing basketball in her hoodie')
+    expect(pair.left).toContain('hoodie')
+    expect(pair.left).not.toContain('gym_uniform')
+  })
+
+  it('falls back to everyday clothes when the activity kit is empty', () => {
+    const girl = { ...mina, peOutfit: [] }
+    expect(photoWardrobe(girl, 'after sports', false, false)).toEqual(mina.outfit)
+  })
+
+  it('keeps a pullover among garments while discarding a state', () => {
+    expect(garmentTags(['green_pullover', 'shirt_pull'])).toEqual(['green_pullover'])
+  })
+
+  it('keeps specific sports garments instead of swapping in a uniform', () => {
+    expect(drawn('everyday', 'in a sports bra and leggings')).not.toMatch(/gym_uniform|buruma|pink_cardigan/)
+  })
+
   it('puts her in her own swimsuit or PE kit when the caption names it', () => {
     expect(drawn('suggestive', 'in her swimsuit by the water')).toContain('white_bikini')
     expect(drawn('everyday', 'in her PE kit after class')).toContain('gym_uniform')
@@ -26,6 +58,26 @@ describe('photoWardrobe', () => {
   it('reads the place a set is for, where the caption names no clothes', () => {
     expect(drawn('suggestive', 'lounging at the pool')).toContain('white_bikini')
     expect(drawn('everyday', 'stretching at the gym')).toContain('gym_uniform')
+  })
+
+  it('keeps the clothes she describes even at a sports venue', () => {
+    const photo = drawn('everyday', 'In her hoodie beside the basketball court')
+    expect(photo).toContain('hoodie')
+    expect(photo).not.toContain('gym_uniform')
+  })
+
+  it('uses her PE kit after sports', () => {
+    expect(drawn('everyday', 'Cooling down after sports')).toContain('gym_uniform')
+  })
+
+  it('keeps her in everyday clothes when watching basketball', () => {
+    const photo = drawn('everyday', 'Watching basketball')
+    expect(photo).toContain('pink_cardigan')
+    expect(photo).not.toContain('gym_uniform')
+  })
+
+  it('leaves ordinary uses of match and field in everyday clothes', () => {
+    expect(drawn('everyday', 'She lit a match in a field')).toContain('pink_cardigan')
   })
 
   /** A swimsuit is suggestive: an everyday picture may not become one by where it was taken. */
@@ -49,7 +101,7 @@ describe('photoWardrobe', () => {
       'A mirror selfie of her in her everyday clothes holding an empty token cup ' +
         'beside a row of brightly lit arcade cabinets.'
     )
-    expect(positive).toContain('A mirror selfie of her beside a row of brightly lit arcade cabinets')
+    expect(positive).toContain('A photo of her beside a row of brightly lit arcade cabinets')
     expect(positive).toContain('pink_cardigan')
     expect(positive).not.toMatch(/everyday clothes|token cup/)
   })
@@ -60,7 +112,7 @@ describe('photoWardrobe', () => {
       'A mirror selfie of her in her room wearing her everyday clothes, ' +
         'smiling sweetly at the viewer.'
     )
-    expect(positive).toContain('A mirror selfie of her in her room, smiling sweetly at the viewer')
+    expect(positive).toContain('A photo of her in her room, smiling sweetly at the viewer')
     expect(positive).not.toContain('everyday clothes')
   })
 
@@ -139,16 +191,6 @@ describe('photoWardrobe', () => {
   })
 })
 
-describe('wardrobeLine', () => {
-  it('tells the caption writer every set she owns, in words', () => {
-    const line = wardrobeLine(mina)
-    expect(line).toContain('pink cardigan')
-    expect(line).toContain('gym uniform')
-    expect(line).toContain('white bikini')
-    expect(line).toContain('"Date night"')
-  })
-})
-
 describe('a set identified by one of its garments', () => {
   const girl = {
     ...mina,
@@ -174,5 +216,40 @@ describe('a set identified by one of its garments', () => {
     expect(photoWardrobeFromGarment(girl, 'Lifting a skirt')).toBeNull()
     expect(photoWardrobeFromGarment(girl, 'A lavender shirt and a plain skirt')).toBeNull()
     expect(photoWardrobeFromGarment(girl, 'A yellow scarf and a plain raincoat')).toBeNull()
+  })
+})
+
+describe('only the wardrobe still worn and in shot', () => {
+  const girl = {
+    ...mina,
+    outfit: ['white_blouse', '(blue_jacket:1.2)', 'pleated_skirt', 'thighs', 'brown_shoes']
+  } as Character
+
+  it('removes the garment the caption takes off, keeping the rest of her set', () => {
+    for (const removal of [
+      'without her jacket', 'jacket off', 'jacket draped over a chair',
+      'took off her jacket', 'discarded jacket'
+    ]) {
+      const positive = buildPhotoPrompt(girl, 'everyday', `In her everyday clothes, ${removal}`).positive
+      expect(positive).not.toContain('blue_jacket')
+      expect(positive).toContain('white_blouse')
+      expect(positive).toContain('pleated_skirt')
+    }
+    const positive = buildPhotoPrompt(girl, 'everyday', 'Standing without her jacket').positive
+    expect(positive).not.toContain('blue_jacket')
+    expect(positive).toContain('white_blouse')
+  })
+
+  it('drops shoes and lower garments from upper-body shots, keeping them in lower shots', () => {
+    for (const framing of ['waist-up', 'just her face', 'a selfie']) {
+      const positive = buildPhotoPrompt(girl, 'everyday', `In her everyday clothes, ${framing}`).positive
+      expect(positive).toContain('white_blouse')
+      expect(positive).not.toContain('brown_shoes')
+      expect(positive).not.toContain('pleated_skirt')
+      expect(positive).not.toMatch(/\bthighs\b/)
+    }
+    const lower = buildPhotoPrompt(girl, 'everyday', 'In her everyday clothes, waist down').positive
+    expect(lower).toContain('brown_shoes')
+    expect(lower).toContain('pleated_skirt')
   })
 })

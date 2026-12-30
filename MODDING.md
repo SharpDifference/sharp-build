@@ -1,5 +1,75 @@
 # Mods in this build
 
+## Invited scenes, exchanges and auxiliary windows
+
+`canInviteToScene()` requires the native safe point between ordinary scenes.
+`freeForInvitation(id)` requires a known character who passes timetable, home,
+group and event rules. `subscribeInvitations(listener)` watches state changes;
+callbacks may also run for unrelated updates.
+
+`startInvitedScene(modId, id, action, initialize, eligible?)` rechecks all gates
+after loading the native entry. It uses the normal cast setup, including phone
+settlement and waiting secrets, and runs initialize before the opening prompt.
+It settles after the opening turn; native failure UI handles failures and retry,
+so resolution alone does not prove successful model generation.
+
+`canRecordSceneTurn(modId?)` checks a settled scene turn. Its owner may append
+while its own `holdTurn(modId)` is active; other owners stay blocked.
+`sceneExchangeContext()` supplies a detached participant and scene snapshot.
+`subscribeSceneTurns(listener)` watches scene and input changes.
+`openSceneExchange(modId)` returns null when unavailable. The returned handle
+checks its load, run, scene and switch through current(). append(turn) accepts
+positive increasing IDs and validates participants, emotions and text limits.
+Repeating a completed ID is idempotent; synchronous reentry is refused.
+Story turns can defer a save for fifteen seconds. flush() and close() request
+the retained write, which a newer successful save may supersede. Creator turns
+stay local. Release the caller's hold after success, cancellation or failure.
+
+`keepSceneLedgerEntry(entry)` can omit an extracted memory, event or act before
+settlement. Predicates receive a frozen detached row and must not mutate it.
+The hook covers the current scene. Set scenePlay.creator to true to opt a seat
+into Scene Creator; the default supports story scenes.
+
+`hasDesktopSurfaces()` reports desktop support. On main,
+`createDesktopSurface(owner, options)` requires a registered enabled mod and a
+live game window. The surface is a sandboxed child with context isolation,
+no Node integration and the host's restricted preload. It is destroyed with
+its parent or when its owner switches off. Handle closed to stop requests,
+captures, audio and mod-installed handlers.
+
+The child's `DesktopSurfaceBridge`, exposed as window.modSurface, offers
+invoke(method, ...args) and on(method, listener). Channels are owner-prefixed.
+Listeners receive all emitted values and return an unsubscribe function.
+Main handlers must validate sender identity and inputs. A supplied owner ID
+does not authenticate a caller.
+
+`completeModStructured(request, signal, lowLatency?)` uses the configured
+provider without exposing credentials. Abort the signal at teardown; the
+optional flag selects minimal thinking. `hasExpressionArt(id, expression)`
+uses the native checked character-image reader.
+
+### Pausing optional scene suggestions
+
+An activity such as studying or screen sharing can call `setSceneSuggestionsPaused(modId, true)`
+when it starts. Each mod owns one pause. Call `setSceneSuggestionsPaused(modId, false)` on
+stop, cancellation, failure and switch-off. Other mods can still hold their own pauses.
+Use your own manifest ID. The loader checks the ID during a mod's renderer entry import.
+At runtime callers supply their own ID, as they do for `holdTurn`.
+
+The pause is kept in memory for the current game and expires on load or exit. A mod that
+is off is ignored. An unreleased pause can take effect again if the mod is switched on in
+the same game. A playthrough-scoped mod follows the selection stored in the loaded record.
+
+Optional scene suggestion providers can read `sceneSuggestionsPaused()` before requesting
+or displaying suggestions. Components use `useSceneSuggestionsPaused()`. Outside React,
+read the initial value and use `subscribeSceneSuggestionsPaused(listener)` to follow changes.
+The listener runs only when the combined boolean changes and the returned function unsubscribes.
+Normal scene input stays available throughout.
+
+An installed mod lists each renderer API it uses in its manifest's `hooks` array.
+`renderer:setSceneSuggestionsPaused`, `renderer:sceneSuggestionsPaused`,
+`renderer:useSceneSuggestionsPaused` and `renderer:subscribeSceneSuggestionsPaused`.
+
 ### Character sprite URLs
 
 Renderer mods can import `spriteUrl(charId, sprite, version?, staged?)` from
@@ -9,6 +79,13 @@ The URL uses the game's active image resolver, including browser builds; do not 
 `charimg://` URLs yourself. `version` busts the image cache after a regeneration and
 `staged` selects the editor's staged files. This does not check that an image exists,
 load a character, or grant file-write access. It is separate from the reader's profile image.
+
+For a saved speaker ID, `profileUrl(id, version?, staged?)` resolves the square character
+portrait even if the current game has no roster entry for that ID. The asset can be
+missing, so keep the image's fallback. In a component, pass `useSpriteVersion(id)` to
+`profileUrl` or `spriteUrl` to refresh after the character's images change. A missing ID
+or one with no refreshes has version zero. Installed manifests declare `renderer:profileUrl`
+and `renderer:useSpriteVersion` when using those exports.
 
 This is how the community mods share one build: every mod's code is always in the game, and a
 switch decides whether it acts. Players turn mods on and off from **Mods** on the main menu;
@@ -144,6 +221,61 @@ data/mods/installed.json             the installer's record of each install, by 
 `<id>` follows the id rule above and `<version>` is strict `major.minor.patch`; both must match the
 manifest. One version of an id is in use at a time: the one `current` names, else the only one,
 else the highest, with a line in the log. The loader deletes nothing and writes nothing.
+
+### Building one: `vxmod`
+
+The kit's `vxmod` command makes the release. The kit is not on npm yet. Until it is, run
+`npm install`, `npm run report` and `npm run build` in this repo's `packages/modkit`, then
+`npm install <this repo>/packages/modkit` in the mod's folder.
+
+```
+package.json         "version", "author" and "repository" go into the manifest
+src/mod.ts           what the mod is: id, name, blurb, scope, defaultOn, options, requires…
+src/renderer.ts      optional: the window's half, built as renderer.js
+src/main.ts          optional: the main process's half, built as main.js
+src/style.css        optional: after any style sheet the code imports, as style.css
+assets/              optional: copied as it is
+```
+
+```ts
+import type { ModSpec } from '@vx/modkit/shared'
+
+export default {
+  id: 'hello-mod',
+  name: 'Hello mod',
+  blurb: 'Says hello in App settings.',
+  scope: 'anytime',
+  defaultOn: true
+} satisfies ModSpec
+```
+
+| Command | What it does |
+| --- | --- |
+| `npx vxmod build` | Builds into `dist/`, an unpacked release. Add that folder as a developer folder. |
+| `npx vxmod build --watch` | The same again on every change. A build that fails leaves the last good one. |
+| `npx vxmod pack` | Builds, then writes `release/<id>-<version>.zip` and `release/vxmod.json`, the two files a GitHub release needs, and prints the zip's size and sha256. |
+| `npx vxmod check <path>` | Checks a release, zip or folder, without running any of it: the manifest, the files, and that both halves use only the kit names it lists. |
+
+The command needs Node 20.12 or later.
+
+- **The manifest is written for you**, `hooks` included: the hooks from what `registerHooks` is
+  called with, the kit's names from what the code uses. Nothing is declared by hand.
+- **`src/renderer.ts` is run once outside the game** to see what it registers, so as it is imported
+  it may register hooks and ask the kit for things, and must leave `window`, `document` and the
+  like to its hooks and components. A `registerHooks` call behind a condition is listed only if it
+  runs there.
+- **`src/main.ts` exports by name**, `export const invoke` and `export const protocols`. A default
+  export is refused, and so is `exports` or `module.exports`.
+- **A library** is imported as `vxmod:<id>` and must be in `requires` or `optional`.
+- **Any other package is bundled in**, React and `motion/react` excepted: those are the game's. A
+  React entry the game does not serve is refused, as a second React would break every hook.
+- **An imported picture, sound or font** is put under `assets/` and the import is its `vxmod://`
+  address.
+- **The same source gives the same zip**, byte for byte, with the same versions of the kit and of
+  the packages it bundles, so a reviewer can build the tag and compare.
+- **In the mod's own tests**, `@vx/modkit/shared` is the real one, and everything in `renderer` and
+  `main` is a stand-in that does nothing. `registeredHooks(id)` from `@vx/modkit/test` answers what
+  the mod registered.
 
 ### The manifest, `vxmod.json`
 
@@ -364,8 +496,9 @@ A few of the game's own readers, each declared as `renderer:<name>` or `shared:<
   This is not a connectivity or account-credit check; it reveals no key or endpoint.
 - `localImageSource()`, `useLocalImageSource()` and `subscribeLocalImageSource(onChange)`
   (`renderer`): `'managed'` or `'external'`, or null before settings load. This says which
-  source is selected, not whether it is ready or reachable. Both subscriptions fire only
-  when their own answer changes and return an unsubscribe function. Each exported value
+  source is selected, not whether it is ready or reachable. Its subscription also fires when
+  the external server address changes, without exposing that address. The image-credential
+  subscription fires only when its own answer changes. Both return an unsubscribe function. Each exported value
   has its matching `renderer:<name>` capability.
 - `canRenderLocalImages()` and `subscribeCanRenderLocalImages(onChange)` (`renderer`): core's
   local-rendering rule. False on the web or before settings load; external ComfyUI is available
@@ -386,7 +519,18 @@ A few of the game's own readers, each declared as `renderer:<name>` or `shared:<
 - `modsOnLine()` and `buildLabel()` (`renderer`): the mods that are on, each with its version, as
   the log lists them, and the build's name and version: for a bug report.
 - `gameFacts()` and `useGameFacts()` (`renderer`): the playthrough being played, or null, and the
-  reader's first name.
+  reader's first name and `readerPronouns` (`'he' | 'she' | 'they'`, with he/him for old saves).
+- `readerWordsOf(pronouns, beside?)` (`shared`): the game's `ReaderWords`, including capitalized
+  forms. The subject is “the reader” for they/them, so it takes a singular verb. Pass a character's
+  gender as `beside` if they share the reader's pronouns and the line needs to distinguish them.
+- `genderOf(character)` and `pronounsOf(character)` (`shared`): a character's gender (`'female'`
+  or `'male'`) and the game's `Pronouns` for it: `they`, `them`, `their`, `theirs`, `themself`,
+  each also capitalized, plus `noun` and `partner`. `PRONOUNS[gender]` is the same set by gender,
+  `pronounTag(gender)` is `she/her` or `he/him` for a character sheet, and
+  `fillPronouns(template, gender, name?)` fills a template's `{they}`-style tokens and `{name}`.
+  `readerGenderOf(pronouns)` is the reader's own gender, or null for they/them: where a line names
+  several characters, pass `readerWordsOf` that gender as `beside` if one of them has it. A mod's
+  text takes its words from these wherever it would otherwise write "she" or "he".
 - `useScenePersona()` (`renderer`): the cast-scene persona the player set in Settings, or
   undefined where none is set or the settings are not read yet.
 - `showError(error)` (`renderer`): the game's own error modal, for an `AppError` a mod's call answered.
@@ -395,7 +539,8 @@ A few of the game's own readers, each declared as `renderer:<name>` or `shared:<
   is one of New Game's (The game's prompt text and its scene calls, below).
 - `blockText`, `SCENE_TEXT_IDS`, `GLOBAL_TEXT_IDS`, `PROMPT_PARTS`, `CLASS_CATALOG_RANGES` and
   `DEFAULT_CLASS_CATALOG` (`shared`): the text blocks' ids and how an edit is read, the parts a scene
-  builder emits, and the class call's pool sizes with the range each is kept to.
+  builder emits, and the class call's pool sizes with the range each is kept to. `jsonRules` is the
+  reply format every scene shares, and `sceneRules` the wardrobe and CG rules of this one's cast.
 - `validateRecord` and `assertSafeId` (`shared`): the game's checks for a record read from disk and
   for an id that becomes a path segment.
 - `READER_SPEAKER` and `charKeyOf(firstName, lastName)` (`shared`): the speaker of the reader's own
@@ -409,6 +554,9 @@ A few of the game's own readers, each declared as `renderer:<name>` or `shared:<
   opening bytes name, and a character's own LoRA pick. `BACKUP_ZIP_LIMITS` is the game's archive cap.
 - `DORM_IDS`, `dormLabel`, `LOCATIONS` and `NARRATIVE_LOCATIONS` (`shared`): the dorm and place
   vocabulary; `customOutfitSlotsIn` and `outfitTagsFor` read her own wardrobe.
+  Use `import type { JobDef, LocationDef } from '@vx/modkit/shared'` to type a mod's own
+  job and location catalogues. TypeScript erases the import. The mod registers its entries
+  through the usual hooks.
 - `affectionFor`, `dispositionOf`, `dedupedMemoriesFor`, `emptyFlags` and `relationshipTagOf`
   (`shared`) read the relationship a prompt describes. `areNpcFriends`, `npcFriendsOf`, `npcPairOf`
   and `zoneOf` read the relationships between characters from the map the caller supplies.
@@ -562,6 +710,77 @@ folder if wanted. Oversized output answers `RENDER_TOO_LARGE`, unrecognized byte
 `RENDER_NOT_IMAGE`, a malformed graph `RENDER_REQUEST_INVALID`, and a bad owner id
 `MOD_ID_INVALID`. Invoke carries these through the ordinary redacted error wrapper.
 
+### ComfyUI model files
+
+`comfyModelFiles(folder, refresh?)` from `@vx/modkit/main` (declare
+`main:comfyModelFiles`) reads a sorted list of file names in `checkpoints`, `loras`,
+`diffusion_models`, `text_encoders`, or `vae`. Names include any subfolder as the loader
+expects it. The game's own install is read from disk, even while ComfyUI is stopped; an
+external server supplies the loader's dropdown. Pass `true` to ask the external server
+again when the player refreshes. An unreachable server raises `COMFY_UNREACHABLE`.
+
+### A mod's own ComfyUI node pack
+
+A graph of a mod's own can need a custom-node pack the game's workflows do not. Trusted main code
+pins it with `registerComfyNodePack` from `@vx/modkit/main`, declared as
+`main:registerComfyNodePack`, in the same terms as core's packs in `shared/setupManifest.ts`:
+
+```js
+const { registerComfyNodePack } = require('@vx/modkit/main')
+
+const dispose = registerComfyNodePack('my-mod', {
+  id: 'example-nodes',
+  label: 'ComfyUI Example Nodes',
+  owner: 'example',
+  repo: 'ComfyUI-Example',
+  dirName: 'ComfyUI-Example',
+  sha: '<the full 40-character commit>',
+  bytes: 123456,
+  sha256: '<the archive's full SHA256>',
+  modules: ['example_dep'],
+  classes: ['ExampleNode']
+})
+```
+
+`id` is a lower-case dash id, unique among the mod's own packs. The archive is GitHub's for that
+exact commit, accepted only at that size and SHA256 and opened only through the game's zip gate;
+`modules` are the top-level import names its pip dependencies provide, and `classes` the node
+classes the mod's graphs take from it. A `requirements.txt` in the pack resolves from the package
+index under the same pinned constraints as core's packs, so a dependency outside them does not
+install. A malformed pin answers `COMFY_NODE_PACK_INVALID`; a second pack under the same id, or a
+`dirName` that core or another pack already uses (compared without case), answers
+`COMFY_NODE_PACK_DUPLICATE`. The returned disposer removes that registration alone.
+
+Setup never installs a mod's pack, and Install missing does not list it. The mod asks for it,
+usually from a control the player presses, with `installComfyNodePack(modId, packId, { signal,
+onProgress })` (`main:installComfyNodePack`), and reads where it stands with
+`comfyNodePackState(modId, packId)` (`main:comfyNodePackState`):
+
+- `installed`: its folder is there and every name in `modules` imports.
+- `missing`: no folder, or the game's ComfyUI runtime is not installed.
+- `invalid`: the folder is there but a dependency does not import; an install repairs it without
+  downloading again.
+- On the player's own ComfyUI, `installed` means every class in the pack's `classes` is
+  present in that server's `/object_info`. `missing` means at least one is absent.
+- `unmanaged`: the player's own server could not answer the node probe within two seconds.
+  The player installs the pack there themselves.
+
+External probes share a one-minute cache per address, including unavailable answers. Changing
+ComfyUI's source or address in Settings clears it. The managed states above are unchanged.
+
+An install goes into the game's own install only: it answers `COMFY_NODE_PACK_UNMANAGED` while the
+player's own ComfyUI is the source and `COMFY_RUNTIME_REQUIRED` before the runtime is installed.
+It runs one at a time with Setup's installs, stops a running managed server first so the next
+render boots one that loads the pack, and does nothing for a pack already installed.
+`onProgress(step, percent)` hears its steps; `signal` cancels the download, and the steps after
+it once the one running ends, answering `DOWNLOAD_ABORTED`. A pack the mod never registered
+answers `COMFY_NODE_PACK_UNKNOWN`.
+
+Before `renderComfyImage` uploads or queues anything, it checks every `class_type` in the mod's
+graph against the classes the server loaded and answers `COMFY_NODES_MISSING`, each missing class
+named under the pack that provides it, registered packs included. The game's own workflows are
+never checked against a mod's classes, so a mod's missing pack cannot stop the game's renders.
+
 ### The scene's input
 
 A mod's panel over a scene can put an input of its own in the place of the scene's action row,
@@ -709,7 +928,9 @@ changes, so they are also suitable for `useSyncExternalStore`.
 Each subscription returns an unsubscribe function and fires only when its own projected value
 changes. Record subscriptions are scoped to the supplied id; another girl's record or another
 thread does not notify them. Feed order and held/future posts are preserved: use `postVisible`
-and `shownComments` for the same filtering the game applies. Roster ids are active girls by
+and `shownComments` for the same filtering the game applies. `useConversation` gives a
+thread as the phone shows it, leaving out messages not shown yet; `conversation` and
+`subscribeConversation` cover every message, a reply held for a later landing included. Roster ids are active girls by
 default; `{ alumni: true }` appends graduates, without duplicates, in their saved order.
 
 Before a playthrough loads, or after it is left, collections return `[]`, the player's picture
@@ -780,9 +1001,10 @@ behind every save already on its way, for a change that should not wait for the 
 a picture that landed, replies filed while the phone is open. It is not a safe-point write. Outside
 a scene it writes at once, whatever else is still out; in a scene it writes the reader's last turn,
 the point a reload lands on. While the scene is not at his turn (a line playing, a reply
-streaming, its ending being written) it writes nothing and answers `deferred`: the loop's own next
-save carries the change, since every save is taken from the game as it stands. It answers
-`written` once the save is on disk.
+streaming, its ending being written), or while a held landing such as a late night is up, it
+writes nothing and answers `deferred`. In a scene, the loop's next save carries the change. During
+a held landing, the morning's save does: a load before the morning lands back on the night without
+it, as it does for the rest of the night. It answers `written` once the save is on disk.
 
 A mod adds to two lists the game owns, so that everything that reads them sees what it added:
 
@@ -791,10 +1013,12 @@ A mod adds to two lists the game owns, so that everything that reads them sees w
   a comment's own fields (`id`, `handle`, `emoji`, `text`, `at`) and the mod's slice in `ex`, its
   `id` one no comment of the post has. A mod's own fields go in its slice, written with its
   `recordField`'s `with` before the comment is added and with `set` after.
-- `addMemory(id, charId, memory, { replacing, run })` adds a memory of hers, where the prompts, her
-  affection and the memory list read memories. It is a memory's own `date`, `type` and `desc`,
+- `addMemory(id, charId, memory, { replacing, replacingUnmarked, run })` adds a memory of hers, where the
+  prompts, her affection and the memory list read memories. It is a memory's own `date`, `type` and `desc`,
   marked as the mod's: it carries the mod's slice, an empty one where it brings none. `replacing`
   picks which of her memories the mod marked before go in its place; no other memory is asked.
+  `replacingUnmarked` can also remove memories with no slices (absent, empty or not an object `ex`), for migrating older
+  saves. Unmarked memories include the game's own, so match only what the mod wrote before its switch.
 
 `toggleFeedLike(charId, postId)` is the reader's like on her post, put on or taken off as the heart
 on a post in the game does.
@@ -937,6 +1161,63 @@ options: [
 optionGroups: [{ id: 'loader', label: 'Loading animation', hint: 'The animation shown while…' }]
 ```
 
+## Install sources and pending changes
+
+In `vxsource.json`, a release can carry `changes`, an array of 1–40 non-empty strings, each
+at most 500 characters. Browse shows these lines under the version. It shows the date from
+`approved.at` only for releases on the approved list.
+
+Core's host shared entry exports `parseSource(json)` for schema-1 `vxsource.json` lists,
+`resolveInstall(input)` and `resolveRemoval(id, installed, builtIn?)`. These are host APIs,
+not mod imports. The parser refuses the whole list on malformed metadata, duplicate IDs or
+versions, or a release manifest that disagrees with its entry. A newer schema or an unknown
+top-level manifest field leaves the release unavailable. It returns a frozen listing.
+Covers and screenshots use HTTPS. Each mod can list up to eight screenshots with optional
+nonblank captions of at most 200 characters.
+
+An install request maps each id to `{ version, source }`, where `source` is the address of one
+of the supplied `{ url, source, approvedList? }` lists. Installed and built-in snapshots carry
+version, requirements and optionals. An installed snapshot may carry its canonical source address
+or `approvedList: true` to follow the approved list when it moves. Snapshots may
+also carry hooks and library exports, which let the resolver check retained and built-in
+dependents against candidate libraries. All required ranges in the prospective installed graph
+must hold, except one that was already unmet before the plan, between a mod and a library the
+plan leaves as they are: a plan does not fix it, and it does not stop an unrelated install.
+Built-ins cannot be replaced. An installed version meeting its ranges and known
+export uses stays. An update uses the installed mod's recorded source. New requirements use
+their requesters' sources in approved-first settings order. The highest compatible version in
+the chosen source is picked once, without backtracking. A library candidate must provide every export its known
+dependents use, and the final graph uses the loader's same export check. Missing snapshot hooks
+remain optional for older callers. Optional dependencies participate only when present and in
+range. The result lists changes in dependency order, including each update's old version.
+Removal refuses dependents and offers newly orphaned libraries as selected by default.
+
+`src/main/mods/sources.ts` reads lists and GitHub release sources, under a 2 MiB byte budget and
+a deadline. Repo answers are cached for the session; custom approval blocks are ignored.
+`VU_MOD_SOURCE` replaces the approved list only in development and may then name a `file:` URL.
+Custom addresses are kept in main-written `Settings.modSources`; ordinary settings patches
+preserve this field. `readModSources()` returns the approved result followed by each custom
+source's listing or refusal in settings order. `mods:addSource` and turning on
+`allowUnreviewedMain` (`mods:setAllowUnreviewedMain`) each ask the player in a main-process
+dialog first, so a script in the window cannot add a source or allow unreviewed main code by itself.
+
+Main recomputes install plans from the current source and dependency snapshots before it
+downloads anything. Release archives must match the listed manifest and any pinned hash.
+Verified copies are unpacked under the mods directory and activated through `pending.json`
+on restart. Removals and rollbacks also go through that journal. Startup replays it before
+the loader even on safe starts. A running copy holds `data/mods/session.lock`; a second copy
+started on the same data folder skips the replay, loads the mods as they are and refuses changes. Older copies are kept through the first successful normal
+mod boot, then scheduled for cleanup on the following start. The approved list can withdraw
+a release and clear its recorded approval while leaving its installed files in place.
+
+`data/mods/known.json` records, at every start, each mod of the build with its switch. A mod it
+holds that the build no longer has is offered back once, on the title screen, with the approved
+list's newest release that loads: ticked where it was on or a playthrough uses it, unticked where
+only a save holds its data. Installing goes through the same plan and restart. A mod left out of
+the offer, or removed through the installer, is listed in the record as dismissed and not offered
+again while it stays out of the build. A player with no record before gets the same offer from
+`mods.json`, the playthrough records and the saves, plus the approved list's `bundledIn` mods.
+
 ## Where the code is
 
 | File | What it is |
@@ -962,7 +1243,7 @@ optionGroups: [{ id: 'loader', label: 'Loading animation', hint: 'The animation 
 | `packages/modkit/src/shared/manifest.ts`, `range.ts` | Reading `vxmod.json`, and the version-range subset. |
 | `test/mods.test.ts` | The rules, tested against a list with every shape of mod. |
 | `test/mods/` | The loader's tests, on the fixture mods under `test/fixtures/mods/`. `npm run test:electron`, after a build, runs them in the real app. |
-| `test/kit/` | The kit's own checks: a mod file imports only the kit (`boundary.test.ts`), the hook table and the kit's surface agree with the code (`contract.test.ts`), and the per-hook compatibility check (`compat.test.ts`). |
+| `test/kit/` | The kit's own checks: a mod file imports only the kit and no game file imports a mod's (`boundary.test.ts`), the hook table and the kit's surface agree with the code (`contract.test.ts`), and the per-hook compatibility check (`compat.test.ts`). |
 
 ## A rule in shared code
 
@@ -1102,7 +1383,23 @@ else names it.
 | Hook | Where the game asks | What a mod can do |
 | --- | --- | --- |
 | `prompts.dm` | `textingPrompt.ts` | Add lines to her DM prompt, and fields to its reply. `lead: true` puts those fields ahead of her messages, so they stream in first |
-| `prompts['slot-posts']` | `slotIntroPrompt.ts` | Add lines about status posts, and fields to each post |
+| `openingLook` | `gameLoop.ts` | Stage part of an opening, using its written reply |
+| `slotInterlude` | `gameLoop.ts` (`beginSlot`) | Hold the slot opening on the finished slot’s landing with narration and choices |
+| `relaxLabel` | `slotActions.ts` | Replace the Relax row’s label, keeping its behavior |
+| `relaxLine` | `relax.ts` | Replace Relax’s narration; extra rows keep the default |
+| `relaxRows` | `GameView.tsx` | Add rows under Relax; each calls its handler, then runs the normal Relax flow |
+| `interludePreview` | `slotCrossing.ts` | Say, without writing anything, that the coming slot will be held on the finished one's look, so the boundary's curtain announces that slot (`{ at: 'from' }`) |
+| `hangoutCheck` | `textingLoop.ts` | Return false before the immediate-meetup classifier to skip the call and its result |
+| `readerBooked` | `textingLoop.ts` | Return true to treat the reader as booked in a slot: no unprompted invitation or occasion ask on its opening; plan reminders still come |
+| `asleepNow` | `textingLoop.ts` | Return true to mark a contact idle and hold the reply to the next landing |
+| `acceptLine` | `textingLoop.ts` | Return the reader's text for Yes on a meet-up footer, `mine` when the reader suggested it; undefined keeps "Sure". A worded Yes shows as read once sent |
+| `ownMeetupAsks` | `textingLoop.ts` | Return true to ask Yes/No before arming a reader-initiated meetup |
+| `warnBeforeMeetup` | `BunnyboardModal.tsx` | Return true to warn about a current class, assessment or shift before the phone's Yes |
+| `readReceipts` | `BunnyboardModal.tsx` | Return true to show sent, delivered and read ticks on outgoing text bubbles |
+| `chatListLights` | `BunnyboardModal.tsx` | Return true to show every contact's status light beside their name in the Chats list |
+| `statusWords` | `BunnyboardModal.tsx` | Return true to word a contact's thread header as Available, Busy or Idle, then where |
+| `chatsHeader` | `BunnyboardModal.tsx` | Draw beside the Chats title while the conversation list shows. Props: `theme` (`'day'` or `'night'`) |
+| `prompts['slot-posts']` | `slotIntroPrompt.ts` | Add lines about status posts, and fields to each post; `posters` names who may write a post a mod asks for outside the opening |
 | `prompts['slot-poster']` | `slotIntroPrompt.ts` | Add lines under each girl posting, by her name, given the slot the opening is for |
 | `prompts['slot-reach-outs']` | `slotIntroPrompt.ts` | Add lines under a girl texting first, and fields to her entry |
 | `prompts['text-ledger']` | `textLedgerPrompt.ts` | Add lines to the texting bookkeeping, below the slot's messages, handed the girls he texted |
@@ -1133,6 +1430,7 @@ else names it.
 | `modDetail` | `ModsModal.tsx` | Draw a page of its own for the mod picked on the Mods screen, its own or one built on it, in place of the list of that mod's options |
 | `updatesTab` | `BunnyboardModal.tsx` | Add a page beside the feed in the Updates tab, with an unread count |
 | `optionPreviews` | `ModsModal.tsx` | Draw a preview under one of the mod's option groups on the Mods screen |
+| `optionControls` | `ModsModal.tsx` | Draw a small control under one of the mod's ungrouped options on the Mods screen |
 | `saveNote` | `SaveGameModal.tsx` | Add a line to Save Game about what a save of the scene keeps of the mod's own |
 | `statActivities` | `slotActions.ts` | Offer a training activity in place of one of the landing's stat suggestions |
 | `slotActivityAvailable` | `gameLoop.ts`, `slotActions.ts`, `GameView.tsx` | Say whether a training activity is still there to commit to or resume |
@@ -1151,6 +1449,7 @@ else names it.
 | `panelLayer` | `GameView.tsx` | Mount a component among the game view's panels, over the chrome, on every screen of the game view. Props: `cinematic`, `covered`, `uiHidden`, `blocked`, `panelOpen`, `openGameMenu` |
 | `messageAttachment` | `BunnyboardModal.tsx` | Draw a component after a phone message's text bubble, or alone where the message has no text. Props: `message` |
 | `contactPostExtra` | `ContactPage.tsx` | Draw a component beside a post's like, in the feed on her contact page. Props: `charId`, `post` |
+| `readerPictureAction` | `ReaderPictureArch.tsx` | Add an action beside the reader’s avatar that can open its crop panel |
 | `contactTab` | `ContactPage.tsx` | Add a reading of her beside Profile on her contact page: a tab, and a panel drawn in place of her cards |
 | `advancedSettingsEntry` | `SettingsAdvancedTab.tsx` | Draw a component on the Advanced tab of app settings, after Upload custom BG and Edit system prompt. Props: `theme`, `busy` (a backup or restore is running) |
 | `promptText` | `loop/promptState.ts`, `textingLoop.ts`, `applicationStore.ts` and the other stores that build a request | Rewrite the game's own prompt text and the class call's pool sizes; one mod at a time |
@@ -1176,6 +1475,11 @@ in the phone's veil, so it is there only while the phone is open, and stands ove
 is not a layer over the whole app. `blocked` is the game's own: a panel, a modal or a failure
 standing over the scene. Once mods use one of these places, its name and its props stay as they
 are; a change goes in as a new place beside it.
+
+A `readerPictureAction` receives `theme`, `place` (`game` or `new-game`) and
+`offer(picture)`. Give `offer` a PNG, JPEG or WebP Blob with its image MIME type. The
+game checks and sizes it as an upload, then opens the crop panel for that avatar.
+The player saves or cancels in the panel.
 
 A tab on her contact page (`contactTab`) is an `id`, a `label`, a `Panel` and an optional
 `shown({ charId, isContact })`. While a mod that is on has one that stands for her, the page draws
@@ -1240,6 +1544,38 @@ on the last line kept, and a gift stays on the action that handed it over. Nothi
 holds one, whether a save, a calendar replay or a Scene Creator saved scene: a reload never
 brings back a line the mod could no longer take back.
 
+A panel reads the scene with `scene()` from `@vx/modkit/renderer`, `useScene(select)` in a
+component and `subscribeScene(onChange, select?)` in plain code, declared as `renderer:scene`,
+`renderer:useScene` and `renderer:subscribeScene`. They answer a `SceneView`, a read-only view
+the kit defines, never the game's store:
+- **Who is in it:** `cast`, `present` (the cast less whoever has left) and `stage`, who stands
+  in each portrait place, all by id.
+- **What has been said:** `lines`, including lines still to be read, and `line`, the one on the
+  box. A line's `speaker` is `READER_SPEAKER`, her id, or `''` for narration, a speaker the game
+  no longer knows among it.
+- **Where it is:** `location` as the game noted it, and `background`, the one playback has reached.
+- **What the slot is:** `classCode`, `jobId`, `projectClass`, the slot `activity`, and `created`,
+  `replay`, `quiz`, and `scripted` for the orientation's or the graduation's slot, which is never
+  a created scene or a replay.
+- **Where the turn stands:** `atTurn`, `canInterject`, `busy`, `failed`, `ending`, `resolved` and
+  `over`. These are the game's own answers: `atTurn` is his turn with nothing left to read,
+  `canInterject` the interjection row's offer. A mod never puts them together from the store.
+
+Everything in it is frozen, and the same view comes back until something in it changes. There is
+a view in a playthrough, a created scene and a replay, though the last two have no playthrough;
+it is `null` on the menu. `useScene` renders again when what `select` picks changes, compared with
+`Object.is`, so pick values or the view's own arrays rather than building new ones. The view grows
+by request: ask for a fact it lacks rather than reading the store.
+
+A panel that settles something of its own at the reader's turn, such as saving a game's result
+before the scene is told it, holds the turn with `holdTurn(id)`, declared as `renderer:holdTurn`.
+While it is held the scene is busy: no turn, hangout or autosave starts, and `atTurn` is false.
+It is taken only at his turn, in a playthrough or a created scene (a replay never hands him the
+turn), and refused otherwise with `MOD_WRITE_WAIT`, with `MOD_WRITE_OFF` for a mod that is off,
+and with `MOD_WRITE_NO_GAME` on the menu. The result's `data` is the release: call it when the
+work is done, failed or not. It gives the turn back once; a second call, or one after the scene
+was left, does nothing.
+
 A hook point is added where mods actually meet, not ahead of need. Once mods use one, it stays
 as it is: renaming it or changing what it passes breaks them. A change that is needed goes in
 as a new hook beside the old one.
@@ -1258,7 +1594,8 @@ has and the other mods'.
 ### Not covered yet
 
 - Screens: a mod's own panels beyond those over the game view (`scenePlay`, `gameModals`), a
-  page beside the feed (`updatesTab`), a preview on the Mods screen (`optionPreviews`) and the
+  page beside the feed (`updatesTab`), a preview and an option's own control on the Mods screen (`optionPreviews`,
+  `optionControls`) and the
   places on screen above.
 - Main process: IPC, services, settings and character rules. Protocols are covered: a mod's
   `main.js` exports routes under `vxmod://<id>/@/…`.
@@ -1316,9 +1653,10 @@ Where a branch goes:
 
 - `prompts.scene` adds context to cast and solo scenes, including continuations and closing requests.
 - `requests.scene`, `requests.dm`, `requests.ledger` and `requests['slot-intro']` extend a completed request in mod-list order. Preserve the request and schema fields received from earlier mods. DM hooks run for normal and regenerated replies because both use the same builder.
-- `slotSettled` receives the scene's starting state, the completed ledger and closing cast after bookkeeping, before clock advancement and the boundary save. It is synchronous so mod state is included in that save.
+- `slotSettled` receives the scene's starting state, the completed ledger and closing cast after bookkeeping, before clock advancement and the boundary save. It is synchronous so mod state is included in that save. A held late night's end calls it once more, with `lateNight` set; see Held landings and staged openings.
 - `slotStatusLines` adds lines to the slot's closing report, after what each girl took away from it, written with `memoryStatusLine` as the game writes its own. It is handed `nextSlot`, the global slot about to begin, and every mod that is on is asked, in list order.
 - `fileLatePost(post)` in `loop/feed.ts` files a post a mod wrote mid-slot, outside the slot's opening, the way the opening files its own: through `fileFeedPost`, so it can be held like any other. It leaves the slot's teaser and fill as they were drawn.
+- `sendLateText(charId, texts, { at?, run? })` in `textingLoop.ts` sends texts a mod wrote for a contact as her reaching out, mid-slot: at most three, the first marked as her reaching out, with the usual unread badge and notification, stamped with the slot or with `at`. It sends nothing, and answers `[]`, where her own reach-out would not land: no game is running or `run` has gone stale, he does not have her number, she has blocked him, or her invitation is still waiting. Otherwise it answers the texts' message ids in order, so a mod can hang something on the last. It saves nothing itself, the slot boundary's save records the texts, and `afterReachOut` does not fire for them.
 - A post the game files that `postVisible` keeps off the feed, such as one whose picture a mod is still drawing, goes into her feed without BunnyBot's first-post nudge. The mod that shows it calls the `nudge` its `fileFeedPost` was handed. A mod can keep such a post with its own data on it this way, rather than setting `held` and filing the post itself.
 - `texts` on a ComfyUI job in `comfyService.ts` fills more prompt nodes by id, for a graph with more prompts than the positive, negative and detailer the job already fills.
 
@@ -1326,6 +1664,7 @@ These hooks add to the existing API; existing hooks and their arguments are unch
 
 - `bunnyboardPage` registers an independently gated tab with `id`, `word`, `Mark` and `Page`. Disabling its mod unmounts the page and returns the phone to Chats. Native tab IDs cannot be replaced. Other screen integration remains direct.
 - `optionPreviews` draws a preview under an option group on the Mods screen, keyed by the group's id. The game hands it `optionId`, the option picked (or null), and draws it under the group's switches on the recessed ground. It is asked whether or not the mod is on, so a player sees it before switching the mod on.
+- `optionControls` draws a small control under the hint of an option outside any group on the Mods screen, keyed by the option's id. The game hands it `optionId` and `on`, whether that option is on, and draws it inside the option's row; one that throws is drawn as nothing. It is asked whether or not the mod is on.
 - `updatesTab` puts a page beside the feed in the Updates tab, with `id`, `word`, `Page`, an optional `unread(game)` and an optional `Action`, drawn at the end of the titles' row while the page is showing. With one or more on, Updates draws a row of titles you press, its own first (the one showing drawn as the screen's title, the rest muted over a faded blob), and the game puts each `unread` on the far corner of its title's blob and sums them onto the Updates tile and the landing's Bunnyboard badge. The page is drawn under the title; it brings its own `vu-bb-scroll`. The feed's id, `feed`, cannot be replaced; leaving the tab, or the mod switching off, comes back to the feed.
 
 ### DM request history window
@@ -1613,3 +1952,75 @@ only an explicit player removal drops one. A missing mod never rewrites the card
 See `test/characterTraits.test.ts` for generator/editor separation, import-before-registration,
 pending-request snapshots, duplicate owners, deterministic order, metadata disposal, UI tone
 and hints, and read/edit/export with a missing provider. No particular mod trait ships in core.
+
+### Showing supported game versions
+
+Built-in `ModDef` entries may declare `game`, using the same version-range syntax as `vxmod.json` (for example `game: ">=0.9.2 <0.10.0"`). Declare only versions the author supports; do not copy the current version into every mod automatically. This is the Venus University version, not the mod version or VE kit version.
+
+The Mods menu shows the supported range and running game version. Missing declarations are shown as not declared. Enabling a mod with undeclared or out-of-range support asks for confirmation. New Game, Continue and loading a saved game also warn for affected enabled mods; saved games use their recorded per-playthrough enrollment. Warnings are advisory and preserve switches and saved data. They do not claim that a declaration proves testing or that an old declaration means a mod is broken.
+
+### Held landings and staged openings
+
+`slotInterlude(ctx)` can hold the next landing with narration, choices and an optional
+`clock: 'late-night'`. Its context carries the two slots, semester and preceding ledger.
+`interludePreview(ctx)` is a pure prediction for the crossing and opening. A late-night hold
+settles its own texting ledger before the morning opens, then calls `slotSettled` once more
+with `lateNight: { from, to }`: `before` is the game before that ledger, on the evening's date
+and time, `ledger` is the night's texting ledger and `closingCast` is empty. A handler that
+files by the evening's slot, or reads the scene transcript, skips it when `lateNight` is set.
+While a late-night hold stands, `clock()` reads the evening it follows. `interludeNow()` reads
+the live hold and `chatClock()` reads the last landing open to texts. `messageShown`, `shownMessages` and `threadStartedBy` let callers use
+the same visibility and slot rules when reading messages.
+
+Use `relaxLabel` or `relaxLine` to change Relax's label or narration. `relaxRows` adds choices
+that run their handler before spending the slot on Relax. A held row may supply a `line` to
+play before it ends, or use `card: true` to draw a plan card.
+
+`openingLook({ date, time, reply })` stages a portion of an opening with an optional room,
+cast and `until` index. The `slot-intro` request exposes the preceding ledger. Mods can ask
+for lines with `speaker`, `text` and `emotion` fields using the shared `EMOTIONS` list. The
+ordinary opening still asks for narration. Staged dialogue is part of the opening.
+
+`hangoutCheck({ charId, startedBy, date, time })` returns false to skip the immediate meet-up classifier;
+`date` and `time` are the slot the meet-up would be for.
+Without a veto it runs as usual. Core skips the classifier on a held interlude.
+
+### Delayed DM replies
+
+`textWhileBusy({ charId, commitment })` opens a contact's composer during class or work.
+A reply is written when the reader sends the text and generally due at the next landing.
+
+`asleepNow({ charId, date, time, opening? })` marks a contact idle. Before contact deliveries,
+ordinary openings provide a snapshot with `weekend` and `homeContacts`: known contacts in
+their own rooms with no shift or plan with the reader. An idle reply is written immediately.
+Daytime replies arrive at the next landing. Replies to late-night texts arrive in the morning.
+The DM prompt state exposes `heldUntil`, `commitment`, `away` or `asleep` as appropriate.
+The slot that asked claims any held reply already written. Earlier questions quoted for context
+do not count again. Held and owed replies can propose later meet-ups without asking
+`hangoutCheck`. It still governs immediate meet-ups.
+
+When a held contact is in the cast as a scene starts, the hidden reply is dropped and their
+earlier texts are available in the scene. The next free opening rolls the contact's answer
+using their post-scene relationship. The opening's `owedReplies` list uses the regular
+reach-out mod fields and calls `afterReachOut` when it delivers a text. It adds no reach-out
+flag or cooldown. The reader can cancel the owed answer by texting the contact first.
+An owed answer or a plan reminder can carry love-life news in the same message. A held
+reply already written carries the plan reminder's Yes/No at delivery and leaves any new
+love-life topic for the first free opening. A separate later invitation waits behind that
+plan reminder.
+
+### Phone presentation and confirmations
+
+`readReceipts()` enables sent, delivered and read ticks. `statusWords()` adds Available,
+Busy or Idle to the thread header, and `chatListLights()` adds presence lights to Chats.
+`chatsHeader` can draw a control beside the Chats title.
+
+`ownMeetupAsks({ charId, description })` gives a reader-initiated meet-up a Yes/No footer.
+`readerCommitment(date, time)` (`renderer`) gives the reader's class, shift or plan in a slot, in that
+order, or null: `{ kind: 'class', name }`, `{ kind: 'shift', employer }` or `{ kind: 'plan', with }`,
+`with` naming everybody going. `readerBooked({ date, time })` returning true books the reader as a
+class or a shift does: nobody asks him out unprompted on that slot's opening and no occasion
+invitation comes, while a plan's attendees still send its reminder and reach-outs are unchanged.
+`warnBeforeMeetup()` enables the current commitment warning. `acceptLine({ charId, mine })`
+can supply the reader's Yes text. Lapsed reader-initiated meet-ups appear on
+`slotSettled.ownMeetupsLapsed`. `noteInThread` appends a quiet system note at a chosen slot.

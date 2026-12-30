@@ -1,6 +1,6 @@
 import { globSync, readFileSync } from 'fs'
 import { resolve } from 'path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import * as sharedKit from '@vx/modkit/shared'
 import * as mainKit from '@vx/modkit/main'
 import * as hostShared from '@vx/modkit/host/shared'
@@ -74,7 +74,9 @@ describe('the entry points', () => {
       'subscribeReaderPromptText',
       'useProfileImageUrl',
       'profileImageUrl',
-      'subscribeProfileImageUrl'
+      'subscribeProfileImageUrl',
+      'chatClock',
+      'readerCommitment'
     ] as const) {
       expect(rendererKit[name], name).toBe(native[name])
     }
@@ -93,9 +95,30 @@ describe('the entry points', () => {
     expect(rendererKit.modOptionOn).toBe(mods.modOptionOn)
   })
 
+  it('re-exports the held-night and phone readers as the native values', async () => {
+    const interlude = await import('../../src/renderer/mods/interlude')
+    const emotions = await import('../../src/shared/emotions')
+    const thread = await import('../../src/shared/textingThread')
+    const visibility = await import('../../src/shared/chatVisibility')
+    expect(rendererKit.interludeNow).toBe(interlude.interludeNow)
+    expect(sharedKit.EMOTIONS).toBe(emotions.EMOTIONS)
+    expect(sharedKit.threadStartedBy).toBe(thread.threadStartedBy)
+    expect(sharedKit.messageShown).toBe(visibility.messageShown)
+    expect(sharedKit.shownMessages).toBe(visibility.shownMessages)
+  })
+
+  it('re-exports the scene view and the turn hold as the native functions', async () => {
+    const native = await import('../../src/renderer/mods/sceneView')
+    for (const name of ['scene', 'useScene', 'subscribeScene', 'holdTurn'] as const) {
+      expect(rendererKit[name], name).toBe(native[name])
+    }
+  })
+
   it('re-exports the native lightbox and prompt helpers without wrappers', async () => {
     const characters = await import('../../src/renderer/stores/characterStore')
     expect(rendererKit.spriteUrl).toBe(characters.spriteUrl)
+    expect(rendererKit.profileUrl).toBe(characters.profileUrl)
+    expect(rendererKit.useSpriteVersion).toBe(characters.useSpriteVersion)
     const lightbox = await import('../../src/renderer/components/Lightbox')
     const relationship = await import('../../src/renderer/prompts/relationship')
     const scene = await import('../../src/renderer/prompts/scenePrompt')
@@ -240,6 +263,14 @@ describe('the entry points', () => {
     expect(sharedKit.BACKUP_ZIP_LIMITS).toBe(backup.BACKUP_ZIP_LIMITS)
     const readerVoice = await import('../../src/shared/readerVoice')
     expect(sharedKit.readerize).toBe(readerVoice.readerize)
+    const gender = await import('../../src/shared/gender')
+    expect(sharedKit.fillPronouns).toBe(gender.fillPronouns)
+    expect(sharedKit.genderOf).toBe(gender.genderOf)
+    expect(sharedKit.PRONOUNS).toBe(gender.PRONOUNS)
+    expect(sharedKit.pronounsOf).toBe(gender.pronounsOf)
+    expect(sharedKit.pronounTag).toBe(gender.pronounTag)
+    expect(sharedKit.readerGenderOf).toBe(gender.readerGenderOf)
+    expect(sharedKit.readerWordsOf).toBe(gender.readerWords)
     const playerStats = await import('../../src/shared/playerStats')
     expect(sharedKit.DEFAULT_PLAYER_STATS).toBe(playerStats.DEFAULT_PLAYER_STATS)
     const icons = await import('../../src/renderer/views/screenIcons')
@@ -271,6 +302,11 @@ describe('the entry points', () => {
   it("hands mods the game's BunnyBot delivery hook", async () => {
     const native = await import('../../src/renderer/mods/bunnybot')
     expect(rendererKit.bunnybotSays).toBe(native.bunnybotSays)
+  })
+
+  it('hands mods the native quiet thread note writer', async () => {
+    const native = await import('../../src/renderer/mods/readers')
+    expect(rendererKit.noteInThread).toBe(native.noteInThread)
   })
 
   it("hands mods the game's own scene lines and turn, so a mod's line is the scene's", async () => {
@@ -432,12 +468,29 @@ const PROBES: Record<RendererHook, (id: string) => Probe> = {
   dmReplyLead: fn('dmReplyLead', undefined, (host) => host.dmReplyLead({ charId: 'c', character: never, lead: {}, signal: new AbortController().signal })),
   afterDmReply: fn('afterDmReply', undefined, (host) => host.afterDmReply({ charId: 'c', character: never, reply: never })),
   sceneReplyLanded: fn('sceneReplyLanded', undefined, (host) => host.sceneReplyLanded({ reply: {}, modReply: {}, spot: { spot: 'opening', cast: [] }, at: 0 })),
+  textWhileBusy: fn('textWhileBusy', true, host => host.textWhileBusy({ charId: 'c', commitment: { kind: 'class', name: 'Math' } })),
+  ownMeetupAsks: fn('ownMeetupAsks', true, host => host.ownMeetupAsks({ charId: 'c', description: 'Meet' })),
+  asleepNow: fn('asleepNow', true, host => host.asleepNow({ charId: 'test', date: 5, time: 0 })),
+  readReceipts: fn('readReceipts', true, host => host.readReceipts()),
+  statusWords: fn('statusWords', true, host => host.statusWords()),
+  chatListLights: fn('chatListLights', true, host => host.chatListLights()),
+  warnBeforeMeetup: fn('warnBeforeMeetup', true, host => host.warnBeforeMeetup()),
+  hangoutCheck: fn('hangoutCheck', false, host => host.hangoutCheck({ charId: 'c', startedBy: 'her', date: 0, time: 0 })),
+  readerBooked: fn('readerBooked', true, host => host.readerBooked({ date: 0, time: 0 })),
+  slotInterlude: fn('slotInterlude', { lines: [], rows: [] }, host => host.slotInterlude({ from: { date: 0, time: 1 }, to: { date: 1, time: 0 }, semesterIndex: 0, ledger: null })),
+  relaxRows: fn('relaxRows', [], host => host.relaxRows({ date: 0, time: 0 })),
+  relaxLabel: fn('relaxLabel', 'Rest', host => host.relaxLabel({ date: 0, time: 0 })),
+  acceptLine: fn('acceptLine', 'omw!', host => host.acceptLine({ charId: 'c', mine: false })),
+  relaxLine: fn('relaxLine', 'A quiet hour.', host => host.relaxLine({ date: 0, time: 0 })),
+  openingLook: fn('openingLook', { room: { kind: 'herRoom', charId: 'c' } }, host => host.openingLook({ date: 0, time: 0, reply: {} })),
+  interludePreview: fn('interludePreview', { at: 'from' }, host => host.interludePreview({ from: { date: 0, time: 1 }, to: { date: 1, time: 0 }, semesterIndex: 0, ledger: null })),
   sceneCut: fn('sceneCut', undefined, (host) => host.sceneCut({ length: 0 })),
   switchedOn: fn('switchedOn', undefined, (host) => host.startSwitchedOn()),
   afterSceneReply: fn('afterSceneReply', undefined, (host) => host.afterSceneReply({ reply: {}, cast: [], solo: true, ending: false })),
   afterReachOut: fn('afterReachOut', undefined, (host) => host.afterReachOut({ charId: 'c', character: never, reply: {} })),
   playerActs: fn('playerActs', undefined, (host) => host.playerActs()),
   gameEntered: fn('gameEntered', undefined, (host) => host.gameEntered()),
+  keepSceneLedgerEntry: fn('keepSceneLedgerEntry', true, host => host.filterSceneLedger({memories:[{charKey:'test',type:'liked',desc:'test'}]})),
   slotSettled: fn('slotSettled', undefined, (host) => host.slotSettled(never)),
   slotStatusLines: fn('slotStatusLines', [], (host) => host.slotStatusLines({ nextSlot: 1 })),
   projectSlotMemories: fn('projectSlotMemories', {}, (host) => host.projectSlotMemories(never, {})),
@@ -482,16 +535,19 @@ const PROBES: Record<RendererHook, (id: string) => Probe> = {
   modDetail: fn('modDetail', Comp, (host) => host.modDetail(never)),
   // Asked by the mod's own id, on or off, so a player sees the preview before switching the mod on.
   optionPreviews: thing('optionPreviews', { group: Comp }, (host, id) => host.optionPreview(id, 'group') === Comp),
+  optionControls: thing('optionControls', { option: Comp }, (host, id) => host.optionControl(id, 'option') === Comp),
   bunnyboardPage: (id) => thing('bunnyboardPage', { id, word: 'W', Mark: Comp, Page: Comp }, (host) => host.bunnyboardPages().some((page) => page.id === id))(id),
   updatesTab: (id) => thing('updatesTab', { id, word: 'W', Page: Comp }, (host) => host.updatesTabs().some((tab) => tab.id === id))(id),
   scenePlay: thing('scenePlay', { Seat: Comp, Panel: Comp }, (host, id) => host.scenePlays().some((one) => one.modId === id)),
   gameModals: (id) => thing('gameModals', { [id]: Comp }, (host) => host.gameModal(id) === Comp)(id),
+  readerPictureAction: (id) => thing('readerPictureAction', Comp, (host) => host.readerPictureActions().some((one) => one.modId === id))(id),
   contactTab: (id) => thing('contactTab', { id, label: 'L', Panel: Comp }, (host) => host.contactTabs({ charId: 'c', isContact: true }).some((one) => one.modId === id))(id),
   editorField: thing('editorField', { read: () => null, write: () => ({}), Field: Comp }, (host, id) => host.editorFields().some((one) => one.modId === id)),
   settingsSection: slot('settingsSection'),
   portraitOverlay: slot('portraitOverlay'),
   phoneOverlay: slot('phoneOverlay'),
   conversationFoot: slot('conversationFoot'),
+  chatsHeader: slot('chatsHeader'),
   mapOverlay: slot('mapOverlay'),
   photosPageSection: slot('photosPageSection'),
   editCharacterImages: slot('editCharacterImages'),
@@ -509,6 +565,45 @@ describe('every hook in the table', () => {
   // One mod per row, on only while its row is asked; the registrations stay, as in the game.
   let on = ''
   hooksShim.setHookRules({ isOn: (id) => id === on, order: () => 0 })
+
+  it('checks hangouts by default, logs a failed hook and lets any enabled veto skip the check', () => {
+    const ids = ['probe:check-yes', 'probe:check-failed', 'probe:check-no']
+    rendererKit.registerHooks(ids[0], { hangoutCheck: () => true })
+    rendererKit.registerHooks(ids[1], { hangoutCheck: () => { throw Error('failed') } })
+    rendererKit.registerHooks(ids[2], { hangoutCheck: () => false })
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const ctx = { charId: 'c', startedBy: 'reader' as const, date: 0, time: 0 as const }
+    try {
+      hooksShim.setHookRules({ isOn: () => false, order: () => 0 })
+      expect(hooksShim.hangoutCheck(ctx)).toBe(true)
+      hooksShim.setHookRules({ isOn: id => ids.slice(0, 2).includes(id), order: id => ids.indexOf(id) })
+      expect(hooksShim.hangoutCheck(ctx)).toBe(true)
+      expect(warning).toHaveBeenCalled()
+      hooksShim.setHookRules({ isOn: id => ids.includes(id), order: id => ids.indexOf(id) })
+      expect(hooksShim.hangoutCheck(ctx)).toBe(false)
+    } finally {
+      warning.mockRestore()
+      hooksShim.setHookRules({ isOn: id => id === on, order: () => 0 })
+    }
+  })
+
+  it('collects enabled Relax rows in mod order and skips a failed hook', () => {
+    const first = { label: 'First', onPick: () => undefined }
+    const second = { label: 'Second', onPick: () => undefined }
+    const ids = ['probe:relax-later', 'probe:relax-failed', 'probe:relax-first', 'probe:relax-off']
+    rendererKit.registerHooks(ids[0], { relaxRows: () => [second] })
+    rendererKit.registerHooks(ids[1], { relaxRows: () => { throw new Error('failed') } })
+    rendererKit.registerHooks(ids[2], { relaxRows: () => [first] })
+    rendererKit.registerHooks(ids[3], { relaxRows: () => [second] })
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    hooksShim.setHookRules({ isOn: id => ids.slice(0, 3).includes(id), order: id => -ids.indexOf(id) })
+    try {
+      expect(hooksShim.relaxRows({ date: 1, time: 1 })).toEqual([first, second])
+    } finally {
+      warning.mockRestore()
+      hooksShim.setHookRules({ isOn: id => id === on, order: () => 0 })
+    }
+  })
 
   for (const row of HOOKS) {
     if (row.side !== 'renderer') continue

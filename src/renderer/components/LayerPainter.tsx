@@ -12,38 +12,37 @@ import { motion } from 'motion/react'
 import { spriteRef } from '@shared/outfits'
 import type { OutfitSet, WardrobeLayer } from '@shared/types'
 import { loadWardrobeImage, spriteUrl } from '../stores/characterStore'
-import { gestures, quietPress, rowLift, rowPress, toggleLift } from '../views/motion'
-import {
-  BrushIcon,
-  EraserIcon,
-  PipetteIcon,
-  RedoIcon,
-  UndoIcon,
-  ZoomInIcon,
-  ZoomOutIcon
-} from '../views/repairIcons'
+import { gestures, quietPress, toggleLift } from '../views/motion'
+import { BrushIcon, EraserIcon, MarkIcon, PipetteIcon } from '../views/repairIcons'
 import { ColorWheel } from './ColorWheel'
-import { typingIn } from './useWindowKeydown'
+import {
+  BRUSH_MAX,
+  BRUSH_MIN,
+  BRUSH_NUDGE,
+  REPAIR_ZOOM,
+  RepairTools,
+  traceBrush,
+  useCanvasHistory,
+  useRepairKeys
+} from './RepairTools'
 import '../vu_styles/WardrobeFix.css'
 
-/** What the brush is doing: laying paint down, taking it back, or sampling it. */
-type Tool = 'brush' | 'eraser' | 'dropper'
+/**
+ * What the brush is doing: laying paint down, marking an area without colouring it, taking
+ * either back, or sampling a colour.
+ */
+type Tool = 'brush' | 'mark' | 'eraser' | 'dropper'
 
-/** The tool palette, in the order a repair uses them. */
+/** The tool palette, in the order a repair uses them; Mark only where there is a mark layer. */
 const TOOLS: ReadonlyArray<{ key: Tool; label: string; Icon: () => JSX.Element }> = [
   { key: 'brush', label: 'Paint', Icon: BrushIcon },
+  { key: 'mark', label: 'Mark', Icon: MarkIcon },
   { key: 'eraser', label: 'Erase', Icon: EraserIcon },
   { key: 'dropper', label: 'Pick color', Icon: PipetteIcon }
 ]
 
-/** How many strokes can be taken back, each way. Each snapshot is a full-size frame. */
-const UNDO_DEPTH = 10
-
-/** The brush, in the sprite's own pixels. */
-const BRUSH_MIN = 2
-const BRUSH_MAX = 50
-/** One press of `[` or `]`. */
-const BRUSH_NUDGE = 4
+/** The custom property the mark layer is drawn in, read off the stage so it follows the theme. */
+const MARK_COLOUR = '--vu-accent'
 
 /** The sprite's natural size, learned from the image itself. */
 export interface PainterStage {
@@ -89,6 +88,15 @@ export interface LayerPainterProps {
   hint: string
   /** The canvas the shell reads its pixels off; the painter owns everything drawn on it. */
   canvasRef: RefObject<HTMLCanvasElement | null>
+  /**
+   * A second layer over the paint, for a repair that redraws: what is marked there is redrawn
+   * from the sprite's own pixels rather than from a colour. Given, the palette offers Mark.
+   */
+  markRef?: RefObject<HTMLCanvasElement | null>
+  /** The panel's theme, which the mark layer is tinted from; read again when it changes. */
+  theme?: 'day' | 'night'
+  /** The shell's own fields, set apart under the brush size. */
+  fields?: ReactNode
   /** Nothing may be painted or undone — a job is running over these strokes. */
   disabled?: boolean
   /** The sprite's size, once the image has said what it is. */
@@ -118,7 +126,7 @@ export function toPngBase64(canvas: HTMLCanvasElement): Promise<string> {
 }
 
 /** Whether anything at all is drawn on a layer — one pass over the alpha channel. */
-function hasInk(data: Uint8ClampedArray): boolean {
+export function hasInk(data: Uint8ClampedArray): boolean {
   for (let i = 3; i < data.length; i += 4) {
     if (data[i] !== 0) return true
   }
@@ -139,6 +147,9 @@ export function LayerPainter({
   order,
   hint,
   canvasRef,
+  markRef,
+  theme,
+  fields,
   disabled = false,
   onStage,
   onChange,
@@ -149,13 +160,9 @@ export function LayerPainter({
   const [color, setColor] = useState('#ffffff')
   const [brushSize, setBrushSize] = useState(20)
   const [tool, setTool] = useState<Tool>('brush')
-  const [canUndo, setCanUndo] = useState(false)
-  const [canRedo, setCanRedo] = useState(false)
   const [zoomed, setZoomed] = useState(false)
   const [over, setOver] = useState(false)
 
-  const undoStack = useRef<ImageData[]>([])
-  const redoStack = useRef<ImageData[]>([])
   const lastPoint = useRef<Point | null>(null)
   const restored = useRef(false)
 
@@ -168,9 +175,15 @@ export function LayerPainter({
     const canvas = canvasRef.current
     const ctx = canvas?.getContext('2d')
     if (!canvas || !ctx) return
+    const inked = (layer: HTMLCanvasElement | null | undefined): boolean => {
+      const layerCtx = layer?.getContext('2d')
+      return Boolean(
+        layer && layerCtx && hasInk(layerCtx.getImageData(0, 0, layer.width, layer.height).data)
+      )
+    }
     onChange({
-      dirty: undoStack.current.length > 0,
-      painted: hasInk(ctx.getImageData(0, 0, canvas.width, canvas.height).data)
+      dirty: history.isDirty(),
+      painted: inked(canvas) || inked(markRef?.current)
     })
   }
 
@@ -201,84 +214,20 @@ export function LayerPainter({
     }
   }, [stage, charId, set, restoreFrom, version, canvasRef])
 
-  /** Takes one stroke back, snapshot by snapshot, and keeps it for a redo. */
-  const undo = (): void => {
-    const canvas = canvasRef.current
-    const ctx = canvas?.getContext('2d')
-    const snapshot = undoStack.current.pop()
-    if (!canvas || !ctx || !snapshot) return
-
-    redoStack.current.push(ctx.getImageData(0, 0, canvas.width, canvas.height))
-    if (redoStack.current.length > UNDO_DEPTH) redoStack.current.shift()
-    ctx.putImageData(snapshot, 0, 0)
-    setCanUndo(undoStack.current.length > 0)
-    setCanRedo(true)
+  // A stroke taken back or put back is reported as one laid down is.
+  const history = useCanvasHistory(markRef ? [canvasRef, markRef] : canvasRef, () =>
     report.current()
-  }
+  )
+  const { snapshot, undo, redo } = history
 
-  /** Puts back what {@link undo} took, until a new stroke makes the branch moot. */
-  const redo = (): void => {
-    const canvas = canvasRef.current
-    const ctx = canvas?.getContext('2d')
-    const snapshot = redoStack.current.pop()
-    if (!canvas || !ctx || !snapshot) return
-
-    undoStack.current.push(ctx.getImageData(0, 0, canvas.width, canvas.height))
-    ctx.putImageData(snapshot, 0, 0)
-    setCanUndo(true)
-    setCanRedo(redoStack.current.length > 0)
-    report.current()
-  }
-
-  /** Remembers the canvas as it is now, so the stroke about to be made can be undone. */
-  const snapshot = (): void => {
-    const canvas = canvasRef.current
-    const ctx = canvas?.getContext('2d')
-    if (!canvas || !ctx) return
-
-    undoStack.current.push(ctx.getImageData(0, 0, canvas.width, canvas.height))
-    if (undoStack.current.length > UNDO_DEPTH) undoStack.current.shift()
-    // A new stroke is a new branch: what was undone is not coming back after it.
-    redoStack.current = []
-    setCanUndo(true)
-    setCanRedo(false)
-  }
-
-  const nudgeBrush = (by: number): void =>
-    setBrushSize((size) => Math.min(BRUSH_MAX, Math.max(BRUSH_MIN, size + by)))
-
-  /* The shortcuts a repair is worth: many small actions in a row, so Undo and Redo
-     are worth a key as well as a button, and the brush resizes without leaving the stage.
-     Held in a ref and re-pointed every render — a listener registered once would otherwise
-     close over the first render's `brushSize` for ever. */
-  const keys = useRef<(event: KeyboardEvent) => void>(() => {})
-  keys.current = (event: KeyboardEvent): void => {
+  useRepairKeys({
     // A job is running over these strokes: nothing may change under it.
-    if (disabled) return
-    if (typingIn(event)) return
-
-    const key = event.key.toLowerCase()
-    if (event.ctrlKey || event.metaKey) {
-      if (key === 'z' && event.shiftKey) redo()
-      else if (key === 'z') undo()
-      else if (key === 'y') redo()
-      else return
-      event.preventDefault()
-      return
-    }
-    if (event.key === '[') nudgeBrush(-BRUSH_NUDGE)
-    else if (event.key === ']') nudgeBrush(BRUSH_NUDGE)
-    else return
-    event.preventDefault()
-  }
-
-  useEffect(() => {
-    // Bubble phase, and nothing here answers Escape: the shell's own listener captures it
-    // first and stops it, so the modal in front is the one that closes.
-    const onKeyDown = (event: KeyboardEvent): void => keys.current(event)
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [])
+    disabled,
+    undo,
+    redo,
+    nudge: (by) =>
+      setBrushSize((size) => Math.min(BRUSH_MAX, Math.max(BRUSH_MIN, size + by * BRUSH_NUDGE)))
+  })
 
   /**
    * Where a pointer position falls in the paint layer's own pixels; the stage is only a scaled
@@ -292,19 +241,8 @@ export function LayerPainter({
     }
   }
 
-  /* The ring follows the pointer through custom properties written straight onto the stage
-     node: a pointer move is delivered at the display's rate, and re-rendering a 360px rail for
-     each one would spend a frame drawing nothing that changed. */
-  const traceCursor = (event: PointerEvent<HTMLCanvasElement>): void => {
-    const node = stageRef.current
-    const canvas = canvasRef.current
-    if (!node || !canvas) return
-
-    const rect = canvas.getBoundingClientRect()
-    node.style.setProperty('--brush-x', String(event.clientX - rect.left))
-    node.style.setProperty('--brush-y', String(event.clientY - rect.top))
-    node.style.setProperty('--brush-d', String((brushSize * rect.width) / canvas.width))
-  }
+  const traceCursor = (event: PointerEvent<HTMLCanvasElement>): void =>
+    traceBrush(stageRef.current, canvasRef.current, event, brushSize)
 
   /** Samples what the player can see at a point — the stack in the order it is drawn in. */
   const sampleAt = async (point: Point): Promise<void> => {
@@ -339,19 +277,63 @@ export function LayerPainter({
     setTool('brush')
   }
 
-  /** Sets up the context for one stroke — the tool is the composite operation. */
-  const strokeContext = (canvas: HTMLCanvasElement): CanvasRenderingContext2D | null => {
-    const ctx = canvas.getContext('2d')
-    if (!ctx) return null
+  /** The colour the mark layer is drawn in now: the theme's accent, off the stage. */
+  const markColour = (): string =>
+    (stageRef.current && getComputedStyle(stageRef.current).getPropertyValue(MARK_COLOUR).trim()) ||
+    '#000'
 
-    ctx.lineCap = 'round'
-    ctx.lineJoin = 'round'
-    ctx.lineWidth = brushSize
-    ctx.strokeStyle = color
-    // Always fully opaque: a semi-transparent stroke would write the defect being repaired.
-    ctx.globalAlpha = 1
-    ctx.globalCompositeOperation = tool === 'eraser' ? 'destination-out' : 'source-over'
-    return ctx
+  /** What the mark layer was last drawn in, so a theme change can recolour what is on it. */
+  const markDrawnIn = useRef<string | null>(null)
+
+  /* Recolours every marked pixel in the theme's accent, keeping its alpha: what is marked is
+     the alpha alone, and the tint only shows it. */
+  const tintMarks = (): void => {
+    const ctx = markRef?.current?.getContext('2d')
+    if (!ctx) return
+    const colour = markColour()
+    if (markDrawnIn.current === colour) return
+    markDrawnIn.current = colour
+    ctx.save()
+    ctx.globalCompositeOperation = 'source-in'
+    ctx.fillStyle = colour
+    ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height)
+    ctx.restore()
+  }
+
+  /* A theme change after the panel has taken the new theme's tokens, which the commit has by
+     now. Keyed on the theme alone: the tint is read off the page, not off these props. */
+  useEffect(() => {
+    tintMarks()
+  }, [theme])
+
+  /**
+   * Sets up the contexts one stroke draws on — the tool picks the layer, and is the composite
+   * operation: paint lays colour on the paint layer, Mark lays the accent on the mark layer, and
+   * the eraser takes either back.
+   */
+  const strokeContexts = (): CanvasRenderingContext2D[] => {
+    const layers =
+      tool === 'mark'
+        ? [markRef?.current]
+        : tool === 'eraser'
+          ? [canvasRef.current, markRef?.current]
+          : [canvasRef.current]
+    if (tool === 'mark') tintMarks()
+
+    const contexts: CanvasRenderingContext2D[] = []
+    for (const layer of layers) {
+      const ctx = layer?.getContext('2d')
+      if (!ctx) continue
+      ctx.lineCap = 'round'
+      ctx.lineJoin = 'round'
+      ctx.lineWidth = brushSize
+      ctx.strokeStyle = tool === 'mark' ? (markDrawnIn.current ?? markColour()) : color
+      // Always fully opaque: a semi-transparent stroke would write the defect being repaired.
+      ctx.globalAlpha = 1
+      ctx.globalCompositeOperation = tool === 'eraser' ? 'destination-out' : 'source-over'
+      contexts.push(ctx)
+    }
+    return contexts
   }
 
   const onPointerDown = (event: PointerEvent<HTMLCanvasElement>): void => {
@@ -362,35 +344,39 @@ export function LayerPainter({
       return
     }
 
-    const ctx = strokeContext(event.currentTarget)
-    if (!ctx) return
+    const contexts = strokeContexts()
+    if (contexts.length === 0) return
 
     snapshot()
     event.currentTarget.setPointerCapture(event.pointerId)
     lastPoint.current = point
 
     // A click is a dot: round caps make a near-zero segment a full-width disc.
-    ctx.beginPath()
-    ctx.moveTo(point.x, point.y)
-    ctx.lineTo(point.x + 0.01, point.y)
-    ctx.stroke()
+    for (const ctx of contexts) {
+      ctx.beginPath()
+      ctx.moveTo(point.x, point.y)
+      ctx.lineTo(point.x + 0.01, point.y)
+      ctx.stroke()
+    }
   }
 
   const onPointerMove = (event: PointerEvent<HTMLCanvasElement>): void => {
     traceCursor(event)
     if (!lastPoint.current || !event.currentTarget.hasPointerCapture(event.pointerId)) return
 
-    const ctx = strokeContext(event.currentTarget)
-    if (!ctx) return
+    const contexts = strokeContexts()
+    if (contexts.length === 0) return
 
     // Every point the pointer passed through, so a fast stroke stays a curve.
     const coalesced = event.nativeEvent.getCoalescedEvents?.() ?? []
     for (const move of coalesced.length > 0 ? coalesced : [event.nativeEvent]) {
       const point = pointIn(event.currentTarget, move.clientX, move.clientY)
-      ctx.beginPath()
-      ctx.moveTo(lastPoint.current.x, lastPoint.current.y)
-      ctx.lineTo(point.x, point.y)
-      ctx.stroke()
+      for (const ctx of contexts) {
+        ctx.beginPath()
+        ctx.moveTo(lastPoint.current.x, lastPoint.current.y)
+        ctx.lineTo(point.x, point.y)
+        ctx.stroke()
+      }
       lastPoint.current = point
     }
   }
@@ -426,22 +412,39 @@ export function LayerPainter({
    */
   const ringing = over && tool !== 'dropper' && !disabled
 
+  /** What the pointer does on the stage, handed to whichever layer is on top. */
+  const pointer = {
+    'data-cursor': ringing ? 'none' : 'crosshair',
+    onPointerDown,
+    onPointerMove,
+    onPointerEnter: (event: PointerEvent<HTMLCanvasElement>) => {
+      setOver(true)
+      traceCursor(event)
+    },
+    onPointerLeave: () => setOver(false),
+    onPointerUp: endStroke,
+    onPointerCancel: endStroke
+  }
+
   const paintLayer = (
     <canvas
       ref={canvasRef}
-      className="vu-fix-paint"
-      data-cursor={ringing ? 'none' : 'crosshair'}
+      className={`vu-fix-paint${markRef ? ' vu-fix-paint--under' : ''}`}
       width={stage?.width}
       height={stage?.height}
-      onPointerDown={onPointerDown}
-      onPointerMove={onPointerMove}
-      onPointerEnter={(event) => {
-        setOver(true)
-        traceCursor(event)
-      }}
-      onPointerLeave={() => setOver(false)}
-      onPointerUp={endStroke}
-      onPointerCancel={endStroke}
+      {...(markRef ? {} : pointer)}
+    />
+  )
+
+  /* The mark layer sits over the paint and takes the pointer for both: its strokes are drawn
+     opaque and shown faint, so what is under a mark stays readable and two marks never darken. */
+  const markLayer = markRef && (
+    <canvas
+      ref={markRef}
+      className="vu-fix-paint vu-fix-mark"
+      width={stage?.width}
+      height={stage?.height}
+      {...pointer}
     />
   )
 
@@ -457,12 +460,13 @@ export function LayerPainter({
             {
               '--stage-w': stage?.width ?? 1160,
               '--stage-h': stage?.height ?? 1696,
-              '--zoom': zoomed ? 3 : 1
+              '--zoom': zoomed ? REPAIR_ZOOM : 1
             } as CSSProperties
           }
         >
           {order === 'under' ? paintLayer : spriteLayer}
           {order === 'under' ? spriteLayer : paintLayer}
+          {markLayer}
           {ringing && (
             <span className={`vu-fix-cursor${tool === 'eraser' ? ' vu-fix-cursor--erase' : ''}`} />
           )}
@@ -472,46 +476,20 @@ export function LayerPainter({
       <div className="vu-fix-rail">
         <p className="vu-fix-hint">{hint}</p>
 
-        <div className="vu-fix-tools">
-          <motion.button
-            id={`${idPrefix}-undo`}
-            className="vu-fix-tool"
-            type="button"
-            disabled={disabled || !canUndo}
-            {...gestures(disabled || !canUndo, rowLift, rowPress)}
-            onClick={undo}
-          >
-            <UndoIcon />
-            Undo
-          </motion.button>
-          <motion.button
-            id={`${idPrefix}-redo`}
-            className="vu-fix-tool"
-            type="button"
-            disabled={disabled || !canRedo}
-            {...gestures(disabled || !canRedo, rowLift, rowPress)}
-            onClick={redo}
-          >
-            <RedoIcon />
-            Redo
-          </motion.button>
-          {/* The zoom says which way it goes, so the label is the state and not a factor. */}
-          <motion.button
-            id={`${idPrefix}-zoom`}
-            className={`vu-fix-tool${zoomed ? ' vu-fix-tool--on' : ''}`}
-            type="button"
-            aria-pressed={zoomed}
-            {...gestures(false, toggleLift, rowPress)}
-            onClick={() => setZoomed((on) => !on)}
-          >
-            {zoomed ? <ZoomOutIcon /> : <ZoomInIcon />}
-            {zoomed ? 'Zoom out' : 'Zoom in'}
-          </motion.button>
-        </div>
-        {/* One control in three states rather than three switches, and the one in force
+        <RepairTools
+          idPrefix={idPrefix}
+          disabled={disabled}
+          canUndo={history.canUndo}
+          canRedo={history.canRedo}
+          zoomed={zoomed}
+          onUndo={undo}
+          onRedo={redo}
+          onZoom={() => setZoomed((on) => !on)}
+        />
+        {/* One control in N states rather than N switches, and the one in force
             is filled — so its hover may not animate a fill. */}
         <div className="vu-palette" role="group" aria-label="Tool">
-          {TOOLS.map(({ key, label, Icon }) => (
+          {TOOLS.filter(({ key }) => key !== 'mark' || markRef).map(({ key, label, Icon }) => (
             <motion.button
               key={key}
               className={`vu-palette-btn${tool === key ? ' vu-palette-btn--on' : ''}`}
@@ -565,6 +543,8 @@ export function LayerPainter({
           />
           <span className="vu-fix-readout">{brushSize} PX</span>
         </div>
+
+        {fields && <div className="vu-fix-fields">{fields}</div>}
 
         <span className="vu-fix-gap" />
 

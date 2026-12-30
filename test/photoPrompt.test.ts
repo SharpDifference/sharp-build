@@ -5,7 +5,8 @@ import {
   lookingAtViewer,
   plainColours,
   shopNotDrink,
-  withoutWhoTookIt
+  withoutWhoTookIt,
+  soloOrientationOf
 } from '../src/shared/photoPrompt'
 import type { Character } from '../src/shared/types'
 import { character } from './fixtures'
@@ -176,11 +177,11 @@ describe('the clothes she is moving aside', () => {
         'clothes_pull',
         'breasts_out',
         '(ivory_sweater:1.2)',
-        'plaid_skirt',
         'partially_undressed'
       ])
     )
     expect(tags).not.toContain('hand_on_own_hip')
+    expect(tags).not.toContain('plaid_skirt')
     expect(positive).not.toContain('everyday clothes')
     expect(positive).toContain('pulling down the neckline with both hands to bare both breasts')
     expect(positive.indexOf('ivory_sweater')).toBeLessThan(positive.indexOf('partially_undressed'))
@@ -190,6 +191,9 @@ describe('the clothes she is moving aside', () => {
     ['pulling down her top to show her breasts', ['clothes_pull', 'breasts_out']],
     ['her shirt pulled down, her breasts exposed', ['clothes_pull', 'breasts_out']],
     ['pulling down her dress to bare both breasts', ['clothes_pull', 'breasts_out']],
+    ['her neckline pulled down for the picture', ['clothes_pull', 'breasts_out']],
+    ['pulling down her neckline', ['clothes_pull', 'breasts_out']],
+    ['wearing jeans with her neckline pulled down for the picture', ['clothes_pull', 'breasts_out']],
     ['lifting her sweater, exposing her breasts', ['shirt_lift', 'breasts_out']],
     ['her shirt lifted, showing underboob', ['shirt_lift', 'underboob']],
     ['lifting her skirt', ['skirt_lift']],
@@ -205,6 +209,8 @@ describe('the clothes she is moving aside', () => {
   ])('names the explicit reveal in %s', (action, expected) => {
     const { positive } = buildPhotoPrompt(girl, 'explicit', `In her everyday clothes, ${action}.`)
     expect(tagsOf(positive)).toEqual(expect.arrayContaining(expected))
+    // Each reveal is said once, even where the pose reads the same pull as her clothes do.
+    for (const tag of expected) expect(tagsOf(positive).filter((one) => one === tag)).toHaveLength(1)
     if (expected.includes('panty_pull')) expect(tagsOf(positive)).not.toContain('panties_aside')
     if (expected.includes('bra_pull')) expect(tagsOf(positive)).not.toContain('bra_lift')
   })
@@ -347,6 +353,28 @@ describe('the half a partly undressed photo bares', () => {
     expect(tags).not.toContain('nipples')
     expect(tags).not.toContain('breasts_out')
     expect(positive).toContain('her lavender pleated mini skirt hitched up')
+  })
+
+  it('frames a close-up of her face on her face, dressed only at the neckline', () => {
+    const face = buildPhotoPrompt(girl, 'everyday', 'A close-up of her face at a cafe, smiling.').positive
+    expect(face).toContain('face_focus')
+    expect(face).not.toMatch(/upper_body|hand_up|skirt/)
+    const close = buildPhotoPrompt(girl, 'everyday', 'A close-up photo of her at a cafe, smiling.').positive
+    expect(close).not.toContain('face_focus')
+  })
+
+  it('bares only her lower half when she is naked from the waist down', () => {
+    const tags = tagsOf(
+      buildPhotoPrompt(
+        girl,
+        'explicit',
+        'Standing, naked from the waist down in just her bandeau top, pulling up the back of her shorts.'
+      ).positive
+    )
+    expect(tags).toContain('bottomless')
+    expect(tags).not.toContain('completely_nude')
+    expect(tags).not.toContain('nipples')
+    expect(tags).not.toContain('breasts_out')
   })
 
   it('bares only her upper half when she pulls down her top', () => {
@@ -606,5 +634,155 @@ describe('a photo a friend took', () => {
     expect(withoutWhoTookIt('a photo somebody took of her at the park')).toBe('a photo at the park')
     const { positive } = buildPhotoPrompt(character(), 'everyday', 'a photo my friend took of me')
     expect(positive).not.toMatch(/friend/)
+  })
+})
+
+describe('the shape a new solo photo is drawn in', () => {
+  it('keeps a standing full-body shot and a standing mirror selfie portrait, whatever the roll', () => {
+    expect(soloOrientationOf('A photo, standing, full_body', 0)).toBe('portrait')
+    expect(soloOrientationOf('A photo, standing, mirror, holding_phone, full_body', 0)).toBe('portrait')
+  })
+
+  it('draws any other shot wide on a low roll and portrait on a high one', () => {
+    expect(soloOrientationOf('A photo, sitting, cowboy_shot', 0.2)).toBe('wide')
+    expect(soloOrientationOf('A photo, sitting, cowboy_shot', 0.8)).toBe('portrait')
+    expect(soloOrientationOf('A photo, standing, cowboy_shot', 0.2)).toBe('wide')
+  })
+})
+
+describe('the finished prompt for back shots', () => {
+  const girl = character({
+    baseAppearance: ['1girl', 'small_breasts', 'brown_hair'],
+    outfit: ['white_top', 'blue_skirt', 'black_thighhighs', 'white_ankle_socks', 'white_sneakers']
+  })
+  const guy = character({
+    gender: 'male',
+    baseAppearance: ['1boy', 'pectorals', 'long_legs', 'huge_ass'],
+    ex: { 'photo-feature': { v: '1.9.0', data: { penis: 'large_penis', buttocks: 'flat_ass' } } }
+  })
+  const tagList = (subject: Character, caption: string, tier = 'explicit' as const) =>
+    buildPhotoPrompt(subject, tier, caption).positive.split(/,\s*/)
+
+  it.each([
+    'looking back at the camera',
+    'glancing back',
+    'facing away',
+    'turned away',
+    'turning away',
+    'with his back to the camera',
+    'from the back',
+    'rear view'
+  ])('keeps the front out when %s', (cue) => {
+    const back = tagList(girl, `Naked, ${cue.replace('his', 'her')}`)
+    const maleBack = tagList(guy, `Naked, ${cue}`)
+    for (const tags of [back, maleBack]) {
+      expect(tags).toEqual(expect.arrayContaining(['from_behind', 'ass_focus']))
+      for (const tag of ['navel', 'nipples', 'pussy', 'penis', 'large_penis', 'small_breasts', 'pectorals']) {
+        expect(tags).not.toContain(tag)
+      }
+    }
+  })
+
+  it('keeps front details face up and places a guy’s saved size next to the bare tag', () => {
+    expect(tagList(girl, 'Naked, lying on her back, legs up')).toEqual(
+      expect.arrayContaining(['lying', 'on_back', 'legs_up', 'navel', 'nipples', 'pussy', 'small_breasts'])
+    )
+    const front = tagList(guy, 'Naked and facing the camera')
+    expect(front).toEqual(expect.arrayContaining(['navel', 'nipples', 'pectorals']))
+    expect(front.slice(front.indexOf('penis'), front.indexOf('penis') + 2)).toEqual(['penis', 'large_penis'])
+    const dressed = buildPhotoPrompt(guy, 'everyday', 'Standing facing the camera in his clothes')
+    expect(dressed.positive).not.toMatch(/\b(?:penis|large_penis|long_legs|huge_ass)\b/)
+    expect(dressed.negative).toMatch(/\bhuge_ass\b/)
+    expect(dressed.negative).not.toMatch(
+      /\b(?:flat_ass|small_penis|large_penis|huge_penis|long_legs|thick_thighs|wide_hips)\b/
+    )
+  })
+
+  it('preserves kneeling and the marks from the DM caption', () => {
+    const caption =
+      'In her bedroom under pale morning light filtering through the blinds, completely naked, she kneels on her unmade bed facing away from the camera while glaring back over her shoulder with a sharp smirk, both hands gripping the edge of the mattress, shot from behind from the knees up showing the red handprint marks across her bare ass.'
+    const maleCaption = caption.replace(/\bher\b/g, 'his').replace(/\bshe\b/g, 'he')
+    for (const [subject, text] of [[girl, caption], [guy, maleCaption]] as const) {
+      const tags = tagList(subject, text)
+      expect(tags).toEqual(expect.arrayContaining(['kneeling', 'from_behind', 'looking_back', 'ass_focus', 'handprint']))
+      for (const tag of ['cowboy_shot', 'navel', 'nipples', 'pussy', 'penis', 'small_breasts', 'pectorals']) {
+        expect(tags).not.toContain(tag)
+      }
+    }
+  })
+
+  it.each([
+    [girl, 'her'],
+    [guy, 'his']
+  ] as const)('keeps a rear-focused caption and a face-down position', (subject, possessive) => {
+    expect(tagList(subject, `A photo of ${possessive} bare ass in the mirror`)).toEqual(
+      expect.arrayContaining(['from_behind', 'ass_focus'])
+    )
+    const fragment = tagList(subject, `${possessive} backside in the mirror`)
+    expect(fragment).toEqual(expect.arrayContaining(['from_behind', 'ass_focus']))
+    const closeRear = tagList(subject, `A close-up of ${possessive} backside`)
+    expect(closeRear).toEqual(expect.arrayContaining(['from_behind', 'ass_focus']))
+    expect(closeRear).not.toContain('portrait')
+    const prone = tagList(subject, `Lying face down on ${possessive} bed, naked`)
+    expect(prone).toEqual(expect.arrayContaining(['lying', 'on_stomach']))
+    for (const tag of ['nipples', 'pussy', 'penis', 'navel']) expect(prone).not.toContain(tag)
+    for (const position of ['standing', 'bent over', 'on all fours', 'lying face-down']) {
+      const spread = tagList(subject, `${position}, spreading ${possessive} cheeks`)
+      expect(spread).toEqual(expect.arrayContaining(['spread_ass', 'ass_focus']))
+      expect(spread.includes('pussy')).toBe(subject === girl && position !== 'standing')
+      expect(spread).not.toContain('penis')
+    }
+  })
+
+  it('keeps a bent-over rear shot’s pubic region in view and ignores unrelated rear words', () => {
+    expect(tagList(girl, 'Naked, bent over, looking back between her legs')).toContain('pussy')
+    for (const caption of [
+      'A photo of her smart-ass friend',
+      'She does not want to butt in',
+      'Showing off her covered backside, facing the camera'
+    ]) {
+      expect(buildPhotoPrompt(girl, 'everyday', caption).positive.split(/,\s*/)).not.toContain('from_behind')
+    }
+  })
+
+  it('uses a knees-up outfit without including her shoes or ankle socks', () => {
+    const outfit = (caption: string) => buildPhotoPrompt(girl, 'everyday', caption).positive.split(/,\s*/)
+    const knees = outfit('Standing, knees up')
+    expect(knees).toEqual(expect.arrayContaining(['blue_skirt', 'black_thighhighs']))
+    expect(knees).not.toContain('white_ankle_socks')
+    expect(knees).not.toContain('white_sneakers')
+    expect(outfit('Sitting on a bench')).not.toContain('white_sneakers')
+    expect(outfit('Standing, head to toe')).toContain('white_sneakers')
+    expect(outfit('Standing, knees up, showing off her new sneakers')).toContain('white_sneakers')
+  })
+})
+
+describe('back-shot cues in everyday captions', () => {
+  it('turns around only a picture taken from behind, not a bag, a seat or a courtyard', async () => {
+    const { isBackShot, isRearView } = await import('../src/shared/photoWords')
+    const { photoRuleText } = await import('../src/shared/photoGender')
+    const read = (caption: string) => {
+      const text = photoRuleText(caption)
+      return [isBackShot(text), isRearView(text)]
+    }
+    for (const caption of [
+      'a selfie with her tote bag slung over her shoulder at the cafe',
+      'sitting in the back of the bus, a selfie from the back row',
+      'a photo of the rear courtyard with her waving',
+      'her phone face down on the table while she reads',
+      'she turned away from the window to smile at the camera',
+      'Sitting on her front porch with coffee',
+      'Waving from the back porch',
+      'A hand on her stomach, laughing in the kitchen'
+    ]) expect(read(caption)).toEqual([false, false])
+    for (const caption of [
+      'naked, glaring back over her shoulder at the camera',
+      'a photo of her bare rear',
+      'standing turned away from the camera, naked',
+      'naked in the shower, shot from the back',
+      'looking back over his shoulder at the camera'
+    ]) expect(read(caption)).toEqual([true, true])
+    expect(read('lying face down on her bed, naked')).toEqual([false, true])
+    expect(read('lying on her stomach on the bed, kicking her feet')).toEqual([false, true])
   })
 })

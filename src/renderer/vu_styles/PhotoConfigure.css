@@ -1,0 +1,111 @@
+.vu-photo-configure {
+  width: min(840px, 100% - 60px);
+}
+
+/* The scrollbar's room is kept, so a note that makes the panel scroll leaves the columns as they are. */
+.vu-photo-configure .vu-photo-info-body {
+  scrollbar-gutter: stable;
+}
+
+.vu-photo-configure-fields {
+  container-type: inline-size;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+  gap: 14px 20px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+/* Inputs sit at the foot of their field, so a row lines up whichever fields carry a hint. */
+.vu-photo-configure-fields .vu-input {
+  min-width: 0;
+  width: 100%;
+  margin-top: auto;
+  text-overflow: ellipsis;
+}
+
+/* A hint is one line, cut short rather than wrapped. */
+.vu-photo-configure-fields .vu-field-hint {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.vu-photo-configure-group {
+  grid-column: 1 / -1;
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+}
+
+.vu-photo-configure-reset {
+  justify-self: start;
+}
+
+.vu-photo-model {
+  position: relative;
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  grid-template-rows: auto 1fr;
+  row-gap: 6px;
+  min-width: 0;
+}
+
+/* Let the help button sit beside the label without making it part of the select. */
+.vu-photo-model .vu-field {
+  display: contents;
+}
+
+.vu-photo-model .vu-field-hint,
+.vu-photo-model .vu-input {
+  grid-column: 1 / -1;
+}
+
+
+.vu-photo-model-help {
+  grid-area: 1 / 2;
+  justify-self: start;
+  margin: -4px 0 -4px -1px;
+}
+
+.vu-photo-model-help button {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--vu-accent);
+  cursor: pointer;
+}
+
+.vu-photo-model-help [role="tooltip"] {
+  position: absolute;
+  z-index: 1;
+  left: 0;
+  bottom: 100%;
+  width: 286px;
+  padding: 10px 14px;
+  border: 2px solid var(--vu-accent);
+  border-radius: 14px;
+  background: var(--vu-surface);
+  color: var(--vu-text);
+  font: 14px/1.45 var(--font-body);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+/* The rightmost picker opens its note toward the other fields. */
+.vu-photo-model:nth-child(3) [role="tooltip"] {
+  left: auto;
+  right: 0;
+}
+
+@container (width < 670px) {
+  .vu-photo-model-help [role="tooltip"] {
+    width: 100%;
+  }
+}

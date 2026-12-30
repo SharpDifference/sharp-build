@@ -1,6 +1,6 @@
 import { endpointProblem } from './endpoint'
 import { PLAIN_NUMBER } from './settingsRules'
-import { PINNED_MODELS, PINNED_NODES, type PinnedModel } from './setupManifest'
+import { PINNED_MODELS, PINNED_NODES, type NodePack, type PinnedModel } from './setupManifest'
 import type { Character, CharacterLora, Settings } from './types'
 
 /**
@@ -229,11 +229,17 @@ export function modelListsOf(objectInfo: unknown): ComfyModelLists {
   return lists
 }
 
-/** The classes a server lacks, grouped under the pack that provides each, ComfyUI's own last. */
-export function groupMissingNodes(classes: readonly string[]): ComfyMissingNodes[] {
+/**
+ * The classes a server lacks, grouped under the pack that provides each (core's packs, then the
+ * ones mods registered), ComfyUI's own last.
+ */
+export function groupMissingNodes(
+  classes: readonly string[],
+  extraPacks: readonly Pick<NodePack, 'repo' | 'classes'>[] = []
+): ComfyMissingNodes[] {
   const groups: ComfyMissingNodes[] = []
   const left = new Set(classes)
-  for (const node of PINNED_NODES) {
+  for (const node of [...PINNED_NODES, ...extraPacks]) {
     const missing = node.classes.filter((name) => left.has(name))
     if (missing.length === 0) continue
     for (const name of missing) left.delete(name)
@@ -318,24 +324,32 @@ export function loraWeightToStore(weight: number): number | undefined {
   return weight === DEFAULT_LORA_WEIGHT ? undefined : weight
 }
 
-/** A character's LoRA as her record carries it, the weight left out at the default. */
-export function characterLoraToStore(name: string, weight: number): CharacterLora {
+/** A LoRA as a render draws it: the file as the server lists it, and the weight. */
+export interface DrawnLora {
+  name: string
+  weight: number
+}
+
+/** A LoRA as a record carries it, hers or a custom CG's, the weight left out at the default. */
+export function loraToStore(name: string, weight: number): CharacterLora {
   const stored = loraWeightToStore(weight)
   return stored === undefined ? { name } : { name, weight: stored }
 }
 
 /**
- * The LoRA a character is drawn through and its weight, or null where she has none. Her record
- * is hand-editable, so a name that is not one is none and a weight the loader would refuse is
- * the default.
+ * A LoRA read off a hand-editable record, or null where it names none: a name that is not one
+ * is none, and a weight the loader would refuse is the default.
  */
-export function characterLoraOf(
-  character: Pick<Character, 'lora'>
-): { name: string; weight: number } | null {
-  const lora = character.lora as Partial<CharacterLora> | undefined
+export function loraOf(value: unknown): DrawnLora | null {
+  const lora = value as Partial<CharacterLora> | undefined
   if (!lora || typeof lora !== 'object') return null
   if (typeof lora.name !== 'string' || lora.name.trim() === '') return null
   return { name: lora.name, weight: isLoraWeight(lora.weight) ? lora.weight : DEFAULT_LORA_WEIGHT }
+}
+
+/** The LoRA a character is drawn through and its weight, or null where she has none. */
+export function characterLoraOf(character: Pick<Character, 'lora'>): DrawnLora | null {
+  return loraOf(character.lora)
 }
 
 /**

@@ -17,9 +17,12 @@ function stageArg(value: unknown): GhostwriterStage {
   return value
 }
 
-/** Registers Ghostwriter's request sender and answers the page's calls. */
+let unregisterSender: (() => void) | undefined
+
+/** Registers Ghostwriter's request sender, in place of any earlier one, and answers the page's calls. */
 export default function ghostwriter(): { invoke: Record<string, InvokeHandler> } {
-  registerGhostwriterSender()
+  unregisterSender?.()
+  unregisterSender = registerGhostwriterSender()
   return {
     invoke: {
       [GHOSTWRITER_CALLS.read]: () => readView(),
